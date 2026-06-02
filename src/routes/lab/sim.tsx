@@ -11,6 +11,11 @@ import { useChemistryData } from "@/hooks/use-chemistry-data";
 import { createAtomMolecule, resolveLabSpawn } from "@/lib/lab-spawn";
 import { reactionVisual } from "@/lib/reaction-data";
 import { getLessonById } from "@/lib/lessons-data";
+import {
+  missionMatchesReaction,
+  missionMatchesSpawn,
+  missionMatchesView,
+} from "@/lib/lesson-missions";
 import { appStore } from "@/store/app-store";
 import { toast } from "sonner";
 import type { Molecule, Reaction } from "@/lib/chemistry";
@@ -47,6 +52,10 @@ function LabSimPage() {
   const [resetSignal, setResetSignal] = useState(0);
   const [education, setEducation] = useState(false);
   const [lastReaction, setLastReaction] = useState<Reaction | null>(null);
+  // Theo dõi nhiệm vụ bài học đã hoàn thành (theo id mission).
+  const [doneMissions, setDoneMissions] = useState<Set<string>>(new Set());
+  const [spawnedFormulas, setSpawnedFormulas] = useState<Set<string>>(new Set());
+  const [reactedCount, setReactedCount] = useState(0);
 
   // Khi mở từ tab Học tập: ghi nhận lesson context (mở bài, đếm streak).
   useEffect(() => {
@@ -72,25 +81,92 @@ function LabSimPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spawnParam, elementParam, molecules.length, lesson?.id]);
 
-  const handleReaction = useCallback((r: Reaction) => {
-    setLastReaction(r);
-    appStore.pushReaction(r);
-    const v = reactionVisual(r);
-    const heat =
-      v.exothermic === true ? "Toả nhiệt 🔥" : v.exothermic === false ? "Thu nhiệt ❄️" : "";
-    toast.success(`${v.icon} ${v.label}`, {
-      description: `${r.equation}${
-        r.energy_kj != null ? `  ·  ΔH ≈ ${r.energy_kj} kJ/mol` : ""
-      }${heat ? `  ·  ${heat}` : ""}`,
+  // Cập nhật mission "view:X" khi user chọn 1 phân tử trong control panel.
+  useEffect(() => {
+    if (!lesson || !selected) return;
+    setDoneMissions((prev) => {
+      let mutated = prev;
+      for (const m of lesson.practice.missions) {
+        if (mutated.has(m.id)) continue;
+        if (missionMatchesView(m, selected.formula)) {
+          if (mutated === prev) mutated = new Set(prev);
+          mutated.add(m.id);
+          appStore.completeMission(m.id);
+          toast(`🎯 Hoàn thành: ${m.description}`);
+        }
+      }
+      return mutated;
     });
-  }, []);
+  }, [lesson, selected]);
+
+  const handleReaction = useCallback(
+    (r: Reaction) => {
+      setLastReaction(r);
+      appStore.pushReaction(r);
+      const v = reactionVisual(r);
+      const heat =
+        v.exothermic === true ? "Toả nhiệt 🔥" : v.exothermic === false ? "Thu nhiệt ❄️" : "";
+      toast.success(`${v.icon} ${v.label}`, {
+        description: `${r.equation}${
+          r.energy_kj != null ? `  ·  ΔH ≈ ${r.energy_kj} kJ/mol` : ""
+        }${heat ? `  ·  ${heat}` : ""}`,
+      });
+
+      // Track lesson missions (Sim mode hỗ trợ tương tự AR mode).
+      if (lesson) {
+        setReactedCount((c) => {
+          const newCount = c + 1;
+          setDoneMissions((prev) => {
+            const next = new Set(prev);
+            for (const mi of lesson.practice.missions) {
+              if (next.has(mi.id)) continue;
+              if (missionMatchesReaction(mi, r, newCount)) {
+                next.add(mi.id);
+                appStore.completeMission(mi.id);
+                toast(`🎯 Hoàn thành: ${mi.description}`);
+              }
+            }
+            return next;
+          });
+          return newCount;
+        });
+      }
+    },
+    [lesson],
+  );
+
+  const markSpawned = useCallback(
+    (formula: string) => {
+      setSpawnedFormulas((prev) => {
+        const next = new Set(prev);
+        next.add(formula);
+        if (lesson) {
+          setDoneMissions((dm) => {
+            const nd = new Set(dm);
+            for (const mi of lesson.practice.missions) {
+              if (nd.has(mi.id)) continue;
+              if (missionMatchesSpawn(mi, formula, next.size) || missionMatchesView(mi, formula)) {
+                nd.add(mi.id);
+                appStore.completeMission(mi.id);
+                toast(`🎯 Hoàn thành: ${mi.description}`);
+              }
+            }
+            return nd;
+          });
+        }
+        return next;
+      });
+    },
+    [lesson],
+  );
 
   const spawn = useCallback(() => {
     if (selected) {
       setToSpawn(selected);
       appStore.requestSpawn(selected);
+      markSpawned(selected.formula);
     }
-  }, [selected]);
+  }, [selected, markSpawned]);
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-background flex flex-col">
@@ -148,6 +224,7 @@ function LabSimPage() {
                 setSelected(toSelect);
                 setToSpawn(toSelect);
                 appStore.requestSpawn(toSelect);
+                markSpawned(toSelect.formula);
               }
             }}
           />

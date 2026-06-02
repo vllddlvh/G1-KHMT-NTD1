@@ -1,6 +1,6 @@
 import { Link, useLocation } from "@tanstack/react-router";
 import { useAuth } from "@/hooks/use-auth";
-import { supabase } from "@/integrations/supabase/client";
+import { signOut as localSignOut } from "@/lib/local-auth";
 import { Button } from "@/components/ui/button";
 import { LogOut, ChevronDown, User, Menu } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -179,7 +179,7 @@ export default function SiteHeader() {
                       {user ? (
                         <SheetClose asChild>
                           <button
-                            onClick={() => supabase.auth.signOut()}
+                            onClick={() => localSignOut()}
                             className="flex items-center gap-2 rounded-2xl px-3 py-2.5 text-left text-sm font-medium text-red-500 hover:bg-red-500/10"
                           >
                             <LogOut className="h-4 w-4" /> Đăng xuất
@@ -224,7 +224,7 @@ export default function SiteHeader() {
                 <DropdownMenuSeparator />
                 {user ? (
                   <DropdownMenuItem
-                    onClick={() => supabase.auth.signOut()}
+                    onClick={() => localSignOut()}
                     className="rounded-2xl px-3 py-2 text-sm font-medium text-red-500 transition-colors focus:bg-red-500/10 focus:text-red-600"
                   >
                     <LogOut className="mr-2 h-4 w-4" /> Đăng xuất

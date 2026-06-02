@@ -1,13 +1,12 @@
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { z } from "zod";
 import { useState, useEffect } from "react";
-import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
-import { FlaskConical } from "lucide-react";
+import { signIn, signUp, LocalAuthError } from "@/lib/local-auth";
 import HeroMoleculeAnimation from "@/components/HeroMoleculeAnimation";
 import { motion, AnimatePresence } from "motion/react";
 
@@ -51,45 +50,22 @@ function AuthPage() {
     setBusy(true);
     try {
       if (mode === "signup") {
-        const { data, error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: { emailRedirectTo: window.location.origin },
-        });
-        if (error) throw error;
-
-        if (!data.session) {
-          toast.success("Tạo tài khoản thành công!", {
-            description: "Vui lòng kiểm tra email để xác nhận.",
-          });
-          setMode("signin");
-        } else {
-          toast.success("Tạo tài khoản thành công!");
-          navigate({ to: "/onboarding" });
-        }
+        // Đăng ký tạm tắt khi không dùng Supabase. Hướng dẫn user đăng nhập.
+        signUp(email, password);
       } else {
-        const { error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error) throw error;
+        signIn(email, password);
         toast.success("Chào mừng trở lại!");
         navigate({ to: "/dashboard" });
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Xác thực thất bại");
+      const msg =
+        err instanceof LocalAuthError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "Xác thực thất bại";
+      toast.error(msg);
     } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleGoogle = async () => {
-    setBusy(true);
-    try {
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: { redirectTo: `${window.location.origin}/dashboard` },
-      });
-      if (error) throw error;
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Đăng nhập Google thất bại");
       setBusy(false);
     }
   };
@@ -155,48 +131,30 @@ function AuthPage() {
                   <p className="text-muted-foreground text-sm mt-2">
                     {mode === "signin"
                       ? "Chào mừng trở lại! Vui lòng điền thông tin của bạn."
-                      : "Bắt đầu hành trình khám phá Hoá học 3D của bạn."}
+                      : "Đăng ký tạm tắt — sử dụng tài khoản đã được cấp để đăng nhập."}
                   </p>
                 </div>
 
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full mb-6 rounded-xl h-11"
-                  onClick={handleGoogle}
-                  disabled={busy}
-                >
-                  <svg viewBox="0 0 24 24" className="mr-2 h-4 w-4" aria-hidden="true">
-                    <path
-                      d="M12.0003 4.75C13.7703 4.75 15.3553 5.36002 16.6053 6.54998L20.0303 3.125C17.9502 1.19 15.2353 0 12.0003 0C7.31028 0 3.25527 2.69 1.28027 6.60986L5.27028 9.70498C6.21525 6.86002 8.87028 4.75 12.0003 4.75Z"
-                      fill="#EA4335"
-                    />
-                    <path
-                      d="M23.49 12.275C23.49 11.49 23.415 10.73 23.3 10H12V14.51H18.47C18.18 15.99 17.34 17.25 16.08 18.1L19.945 21.1C22.2 19.01 23.49 15.92 23.49 12.275Z"
-                      fill="#4285F4"
-                    />
-                    <path
-                      d="M5.26498 14.2949C5.02498 13.5699 4.88501 12.7999 4.88501 11.9999C4.88501 11.1999 5.01998 10.4299 5.26498 9.7049L1.275 6.60986C0.46 8.22986 0 10.0599 0 11.9999C0 13.9399 0.46 15.7699 1.28 17.3899L5.26498 14.2949Z"
-                      fill="#FBBC05"
-                    />
-                    <path
-                      d="M12.0004 24.0001C15.2404 24.0001 17.9654 22.935 19.9454 21.095L16.0804 18.095C15.0054 18.82 13.6204 19.245 12.0004 19.245C8.8704 19.245 6.21537 17.135 5.26537 14.29L1.27539 17.385C3.25539 21.31 7.3104 24.0001 12.0004 24.0001Z"
-                      fill="#34A853"
-                    />
-                  </svg>
-                  Tiếp tục với Google
-                </Button>
-
-                <div className="relative mb-6">
-                  <div className="absolute inset-0 flex items-center">
-                    <span className="w-full border-t border-border" />
+                {/* Demo account hint (only shown for sign-in) */}
+                {mode === "signin" && (
+                  <div className="mb-6 rounded-xl border border-primary/30 bg-primary/5 p-3 text-xs text-muted-foreground">
+                    <div className="font-bold text-foreground mb-1">Tài khoản dùng thử</div>
+                    <div className="font-mono">manhnv1@hblab.vn</div>
+                    <div className="text-[11px] mt-0.5">
+                      Bấm vào ô email/mật khẩu để điền nhanh.
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmail("manhnv1@hblab.vn");
+                        setPassword("Nv.manhk68uet");
+                      }}
+                      className="mt-2 text-[11px] font-bold text-primary hover:underline"
+                    >
+                      Điền tài khoản demo →
+                    </button>
                   </div>
-                  <div className="relative flex justify-center text-xs uppercase">
-                    <span className="bg-background px-2 text-muted-foreground">
-                      Hoặc tiếp tục với email
-                    </span>
-                  </div>
-                </div>
+                )}
 
                 <form onSubmit={handleSubmit} className="space-y-4">
                   <div className="space-y-2">

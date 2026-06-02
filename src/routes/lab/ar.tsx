@@ -9,11 +9,14 @@ import ControlPanel from "@/components/ControlPanel";
 import { useChemistryData } from "@/hooks/use-chemistry-data";
 import { useVoiceCommands } from "@/hooks/use-voice-commands";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useAuth } from "@/hooks/use-auth";
-import { supabase } from "@/integrations/supabase/client";
 import { createAtomMolecule, resolveLabSpawn } from "@/lib/lab-spawn";
 import { reactionVisual } from "@/lib/reaction-data";
-import { getLessonById, type Lesson, type Mission } from "@/lib/lessons-data";
+import { getLessonById, type Lesson } from "@/lib/lessons-data";
+import {
+  missionMatchesReaction,
+  missionMatchesSpawn,
+  missionMatchesView,
+} from "@/lib/lesson-missions";
 import { appStore } from "@/store/app-store";
 import { recordSpawn as contentRecordSpawn } from "@/lib/content-store";
 import { toast } from "sonner";
@@ -42,7 +45,6 @@ export const Route = createFileRoute("/lab/ar")({
 function LabARPage() {
   const { spawn: spawnParam, element: elementParam, lesson: lessonParam } = Route.useSearch();
   const { molecules, reactions, loading } = useChemistryData();
-  const { user } = useAuth();
   const isMobile = useIsMobile();
   const [advisoryDismissed, setAdvisoryDismissed] = useState(false);
 
@@ -108,9 +110,8 @@ function LabARPage() {
   }, [spawnParam, elementParam, molecules]);
 
   const handleReaction = useCallback(
-    async (r: Reaction) => {
+    (r: Reaction) => {
       setLastReaction(r);
-      setHistory((prev) => [r, ...prev].slice(0, 8));
       // Bridge → App_State_Store → Content_Store (đếm phản ứng, streak, thành tích).
       appStore.pushReaction(r);
 
@@ -124,29 +125,28 @@ function LabARPage() {
         }${heat ? `  ·  ${heat}` : ""}`,
       });
 
-      // Kiểm tra hoàn thành nhiệm vụ bài học liên quan tới phản ứng.
-      if (lesson) {
-        setDoneMissions((prev) => {
-          const next = new Set(prev);
-          const reactedCount = history.length + 1;
-          for (const m of lesson.practice.missions) {
-            if (next.has(m.id)) continue;
-            if (missionMatchesReaction(m, r, reactedCount)) {
-              next.add(m.id);
-              appStore.completeMission(m.id);
-              toast(`🎯 Hoàn thành: ${m.description}`);
+      // Cập nhật history & nhiệm vụ một cách atomic để có reactedCount mới nhất.
+      setHistory((prev) => {
+        const newHistory = [r, ...prev].slice(0, 8);
+        const reactedCount = prev.length + 1;
+        if (lesson) {
+          setDoneMissions((dm) => {
+            const next = new Set(dm);
+            for (const m of lesson.practice.missions) {
+              if (next.has(m.id)) continue;
+              if (missionMatchesReaction(m, r, reactedCount)) {
+                next.add(m.id);
+                appStore.completeMission(m.id);
+                toast(`🎯 Hoàn thành: ${m.description}`);
+              }
             }
-          }
-          return next;
-        });
-      }
-
-      if (!user) return;
-      await supabase
-        .from("user_progress")
-        .upsert({ user_id: user.id, reactions_triggered: 1 }, { onConflict: "user_id" });
+            return next;
+          });
+        }
+        return newHistory;
+      });
     },
-    [user, lesson, history.length],
+    [lesson],
   );
 
   // Preload phân tử mặc định của bài học (nếu mở từ tab Học tập).
@@ -174,7 +174,7 @@ function LabARPage() {
             const nd = new Set(dm);
             for (const m of lesson.practice.missions) {
               if (nd.has(m.id)) continue;
-              if (missionMatchesSpawn(m, formula, next.size)) {
+              if (missionMatchesSpawn(m, formula, next.size) || missionMatchesView(m, formula)) {
                 nd.add(m.id);
                 appStore.completeMission(m.id);
                 toast(`🎯 Hoàn thành: ${m.description}`);
@@ -188,6 +188,24 @@ function LabARPage() {
     },
     [lesson],
   );
+
+  // Cập nhật mission "view:X" khi user chọn 1 phân tử trong control panel.
+  useEffect(() => {
+    if (!lesson || !selected) return;
+    setDoneMissions((prev) => {
+      let mutated = prev;
+      for (const m of lesson.practice.missions) {
+        if (mutated.has(m.id)) continue;
+        if (missionMatchesView(m, selected.formula)) {
+          if (mutated === prev) mutated = new Set(prev);
+          mutated.add(m.id);
+          appStore.completeMission(m.id);
+          toast(`🎯 Hoàn thành: ${m.description}`);
+        }
+      }
+      return mutated;
+    });
+  }, [lesson, selected]);
 
   const spawn = useCallback(() => {
     if (selected) {
@@ -407,37 +425,5 @@ function LessonObjectives({ lesson, done }: { lesson: Lesson; done: Set<string> 
 }
 
 // ── Mission matching helpers ──────────────────────────────────────────────
-
-// Khớp nhiệm vụ dạng phản ứng: "react:H2+O2", "react:NaCl", "react:1", "react:5"...
-function missionMatchesReaction(m: Mission, r: Reaction, reactedCount: number): boolean {
-  const key = m.completionKey;
-  if (!key.startsWith("react:") && !key.startsWith("balance:")) return false;
-  const target = key.split(":")[1] ?? "";
-
-  // Dạng đếm số phản ứng: "react:5"
-  const asNum = Number(target);
-  if (Number.isFinite(asNum) && target.trim() !== "") {
-    return reactedCount >= asNum;
-  }
-
-  // Dạng theo chất tham gia: "react:H2+O2"
-  if (target.includes("+")) {
-    const needed = target.split("+").map((s) => s.trim());
-    return needed.every((n) => r.reactants.includes(n));
-  }
-
-  // Dạng theo sản phẩm hoặc 1 chất: "react:NaCl", "balance:H2O"
-  return r.products.includes(target) || r.reactants.includes(target);
-}
-
-// Khớp nhiệm vụ dạng spawn: "spawn:Na", "spawn:3"...
-function missionMatchesSpawn(m: Mission, formula: string, spawnedCount: number): boolean {
-  const key = m.completionKey;
-  if (!key.startsWith("spawn:")) return false;
-  const target = key.split(":")[1] ?? "";
-  const asNum = Number(target);
-  if (Number.isFinite(asNum) && target.trim() !== "") {
-    return spawnedCount >= asNum;
-  }
-  return formula === target;
-}
+// Centralised in `src/lib/lesson-missions.ts` and shared with the Sim Lab and
+// the Lesson page so every surface marks the same missions complete.

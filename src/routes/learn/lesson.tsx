@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { z } from "zod";
-import { useState, useEffect } from "react";
-import { getLessonById, type Lesson } from "@/lib/lessons-data";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getLessonById, getLessonsByRoad, type Lesson, type Mission } from "@/lib/lessons-data";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,6 +13,8 @@ import {
   X,
   Play,
   Sparkles,
+  CheckCircle2,
+  Circle,
 } from "lucide-react";
 import AtomViewer3D from "@/components/AtomViewer3D";
 import { FALLBACK_ELEMENTS } from "@/lib/lesson-element-map";
@@ -21,6 +23,14 @@ import { useContentStore } from "@/hooks/use-content-store";
 import { appStore } from "@/store/app-store";
 import TutorChat from "@/components/TutorChat";
 import { stripHtml, type TutorLessonContext } from "@/lib/tutor";
+import {
+  missionMatchesCompare,
+  missionMatchesQuiz,
+  missionMatchesTool,
+  missionMatchesView,
+  parseCompletionKey,
+} from "@/lib/lesson-missions";
+import { toast } from "sonner";
 
 const searchSchema = z.object({ lessonId: z.string().catch("road1-lesson1") });
 
@@ -35,7 +45,23 @@ export const Route = createFileRoute("/learn/lesson")({
 function LessonPage() {
   const { lessonId } = Route.useSearch();
   const lesson = getLessonById(lessonId);
-  const { markLessonOpened, markLessonCompleted, state } = useContentStore();
+  const { markLessonOpened, markLessonCompleted, completeMission, state } = useContentStore();
+
+  const lessonIdSafe = lesson?.id ?? "";
+  const doneMissionIds = useMemo(
+    () => new Set(state.lessons[lessonIdSafe]?.missions ?? []),
+    [state.lessons, lessonIdSafe],
+  );
+
+  // Helper: complete mission idempotently.
+  const completeIfNew = useCallback(
+    (m: Mission) => {
+      if (!lesson || doneMissionIds.has(m.id)) return;
+      completeMission(lesson.id, m.id);
+      toast(`🎯 Hoàn thành: ${m.description}`);
+    },
+    [completeMission, doneMissionIds, lesson],
+  );
 
   // Mở bài → đánh dấu in-progress (ghi nhận hoạt động cho streak).
   useEffect(() => {
@@ -43,7 +69,7 @@ function LessonPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lesson?.id]);
 
-  // Hoàn thành tất cả nhiệm vụ (đã làm trong lab) → đánh dấu bài hoàn thành.
+  // Hoàn thành tất cả nhiệm vụ → đánh dấu bài hoàn thành.
   useEffect(() => {
     if (!lesson) return;
     const totalMissions = lesson.practice.missions.length;
@@ -52,6 +78,7 @@ function LessonPage() {
     const already = state.lessons[lesson.id]?.status === "completed";
     if (done >= totalMissions && !already) {
       markLessonCompleted(lesson.id);
+      toast.success("🎉 Bạn vừa hoàn thành bài học!", { description: lesson.title });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lesson?.id, state.lessons]);
@@ -72,6 +99,12 @@ function LessonPage() {
 
   const prevLesson = getLessonById(`road${lesson.roadId}-lesson${lesson.order - 1}`);
   const nextLesson = getLessonById(`road${lesson.roadId}-lesson${lesson.order + 1}`);
+  const totalInRoad = getLessonsByRoad(lesson.roadId).length;
+
+  const totalMissions = lesson.practice.missions.length;
+  const completedMissions = lesson.practice.missions.filter((m) => doneMissionIds.has(m.id)).length;
+  const missionPercent =
+    totalMissions === 0 ? 0 : Math.round((completedMissions / totalMissions) * 100);
 
   // Ngữ cảnh truyền cho Trợ giảng để câu trả lời bám sát bài học.
   const tutorContext: TutorLessonContext = {
@@ -92,21 +125,20 @@ function LessonPage() {
       {/* Background noise */}
       <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-[0.03] mix-blend-overlay pointer-events-none z-0" />
 
-      {/* Header: left pill, centered title+chapter, exit on right */}
+      {/* Header */}
       <div className="shrink-0 px-4 md:px-6 py-4 flex items-center justify-between pointer-events-none relative z-20">
         <div className="pointer-events-auto">
           <div className="bg-card/40 border border-border/50 backdrop-blur-xl px-4 py-2 rounded-full flex items-center gap-2 text-sm font-bold shadow-soft">
-            Bài {lesson.order}{" "}
-            <span className="text-muted-foreground">/ {lesson.roadId === 1 ? 12 : 10}</span>
+            Bài {lesson.order} <span className="text-muted-foreground">/ {totalInRoad}</span>
           </div>
         </div>
 
-        <div className="pointer-events-auto flex-1 flex justify-center">
-          <div className="flex flex-col items-center text-center">
-            <h1 className="text-2xl md:text-3xl font-display font-bold text-foreground drop-shadow-md">
+        <div className="pointer-events-auto flex-1 flex justify-center px-4 min-w-0">
+          <div className="flex flex-col items-center text-center min-w-0">
+            <h1 className="text-xl md:text-3xl font-display font-bold text-foreground drop-shadow-md truncate max-w-full">
               Bài {lesson.order}: {lesson.title}
             </h1>
-            <div className="text-[11px] font-bold uppercase tracking-widest text-primary drop-shadow-sm mt-1">
+            <div className="text-[11px] font-bold uppercase tracking-widest text-primary drop-shadow-sm mt-1 truncate max-w-full">
               {lesson.chapter}
             </div>
           </div>
@@ -137,6 +169,26 @@ function LessonPage() {
         </div>
       </div>
 
+      {/* Mission progress strip */}
+      {totalMissions > 0 && (
+        <div className="shrink-0 mx-auto max-w-5xl w-full px-4 md:px-6 -mt-1 mb-3 relative z-10">
+          <div className="rounded-full border border-border/50 bg-card/40 backdrop-blur-xl px-4 py-2 flex items-center gap-3 shadow-soft">
+            <span className="text-xs font-bold text-muted-foreground shrink-0">
+              Nhiệm vụ {completedMissions}/{totalMissions}
+            </span>
+            <div className="flex-1 h-2 rounded-full bg-muted/60 overflow-hidden">
+              <div
+                className="h-full bg-gradient-primary transition-all duration-500"
+                style={{ width: `${missionPercent}%` }}
+              />
+            </div>
+            <span className="text-xs font-bold text-primary shrink-0 tabular-nums">
+              {missionPercent}%
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Content Container */}
       <div className="mx-auto max-w-5xl px-4 md:px-6 relative z-10 flex-1 w-full flex flex-col min-h-0 pb-6">
         <Tabs defaultValue="theory" className="flex-1 flex flex-col min-h-0">
@@ -145,9 +197,7 @@ function LessonPage() {
               value="theory"
               className="gap-2 rounded-xl data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-glow transition-all py-2.5"
             >
-              <BookOpen className="size-4" />{" "}
-              <span className="font-bold hidden sm:inline">Lý thuyết</span>
-              <span className="font-bold sm:hidden">Lý thuyết</span>
+              <BookOpen className="size-4" /> <span className="font-bold">Lý thuyết</span>
             </TabsTrigger>
             <TabsTrigger
               value="explore"
@@ -172,21 +222,25 @@ function LessonPage() {
             {/* Tab 1: Lý thuyết */}
             <TabsContent value="theory" className="absolute inset-0 m-0 outline-none">
               <div className="bg-card/40 border border-border/50 backdrop-blur-xl rounded-3xl p-6 md:p-8 shadow-soft h-full overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
-                <TheoryTab lesson={lesson} />
+                <TheoryTab lesson={lesson} completeIfNew={completeIfNew} />
               </div>
             </TabsContent>
 
             {/* Tab 2: Khám phá 3D */}
             <TabsContent value="explore" className="absolute inset-0 m-0 outline-none">
               <div className="bg-card/40 border border-border/50 backdrop-blur-xl rounded-3xl p-5 md:p-6 shadow-soft h-full flex flex-col">
-                <ExploreTab lesson={lesson} />
+                <ExploreTab lesson={lesson} completeIfNew={completeIfNew} />
               </div>
             </TabsContent>
 
             {/* Tab 3: Thực hành */}
             <TabsContent value="practice" className="absolute inset-0 m-0 outline-none">
               <div className="bg-card/40 border border-border/50 backdrop-blur-xl rounded-3xl p-6 md:p-8 shadow-soft h-full overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
-                <PracticeTab lesson={lesson} />
+                <PracticeTab
+                  lesson={lesson}
+                  doneMissionIds={doneMissionIds}
+                  completeIfNew={completeIfNew}
+                />
               </div>
             </TabsContent>
           </div>
@@ -202,6 +256,7 @@ function LessonPage() {
                 <Link to="/learn/lesson" search={{ lessonId: prevLesson.id }}>
                   <ChevronLeft className="size-4 mr-1.5" />{" "}
                   <span className="hidden sm:inline">Bài trước</span>
+                  <span className="sm:hidden">Trước</span>
                 </Link>
               </Button>
             ) : (
@@ -235,8 +290,29 @@ function LessonPage() {
 }
 
 // ── Theory Tab ────────────────────────────────────────────────────────────
-function TheoryTab({ lesson }: { lesson: Lesson }) {
+function TheoryTab({
+  lesson,
+  completeIfNew,
+}: {
+  lesson: Lesson;
+  completeIfNew: (m: Mission) => void;
+}) {
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
+
+  // Quiz hoàn thành đầy đủ → mark mission "quiz".
+  useEffect(() => {
+    if (lesson.quiz.length === 0) return;
+    const correctCount = lesson.quiz.filter((q) => quizAnswers[q.id] === q.answer).length;
+    for (const m of lesson.practice.missions) {
+      if (missionMatchesQuiz(m, correctCount, lesson.quiz.length)) {
+        completeIfNew(m);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quizAnswers, lesson.id]);
+
+  const correctCount = lesson.quiz.filter((q) => quizAnswers[q.id] === q.answer).length;
+  const answeredCount = Object.keys(quizAnswers).length;
 
   return (
     <div className="space-y-8 max-w-3xl mx-auto pb-4">
@@ -261,9 +337,16 @@ function TheoryTab({ lesson }: { lesson: Lesson }) {
       {/* Inline Quiz */}
       {lesson.quiz.length > 0 && (
         <div className="rounded-3xl border border-border/50 bg-card/60 p-6 shadow-sm mt-8">
-          <h3 className="font-bold text-xl mb-6 flex items-center gap-2">
-            <span className="text-primary">✨</span> Quiz nhanh
-          </h3>
+          <div className="flex items-center justify-between mb-6 gap-3 flex-wrap">
+            <h3 className="font-bold text-xl flex items-center gap-2">
+              <span className="text-primary">✨</span> Quiz nhanh
+            </h3>
+            {answeredCount > 0 && (
+              <span className="text-xs font-bold text-muted-foreground">
+                Đã trả lời {answeredCount}/{lesson.quiz.length} · Đúng {correctCount}
+              </span>
+            )}
+          </div>
           <div className="space-y-8">
             {lesson.quiz.map((q) => (
               <div key={q.id}>
@@ -297,6 +380,11 @@ function TheoryTab({ lesson }: { lesson: Lesson }) {
               </div>
             ))}
           </div>
+          {answeredCount === lesson.quiz.length && correctCount === lesson.quiz.length && (
+            <div className="mt-6 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-4 text-sm text-emerald-400 font-bold flex items-center gap-2">
+              ✅ Tuyệt vời — bạn đã trả lời đúng hết!
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -304,14 +392,35 @@ function TheoryTab({ lesson }: { lesson: Lesson }) {
 }
 
 // ── Explore 3D Tab ────────────────────────────────────────────────────────
-function ExploreTab({ lesson }: { lesson: Lesson }) {
+function ExploreTab({
+  lesson,
+  completeIfNew,
+}: {
+  lesson: Lesson;
+  completeIfNew: (m: Mission) => void;
+}) {
   const elements = lesson.explore3D.elements;
   const [selected, setSelected] = useState(elements[0] ?? "");
+  // Tập symbol đã xem trong session — phục vụ "compare:Li,Na,K".
+  const viewedRef = useRef<Set<string>>(new Set());
+
   const elData = selected ? FALLBACK_ELEMENTS[selected] : null;
+
+  // Khi đổi nguyên tố đang xem → kiểm tra mission "view:" và "compare:".
+  useEffect(() => {
+    if (!selected) return;
+    viewedRef.current.add(selected);
+    for (const m of lesson.practice.missions) {
+      if (missionMatchesView(m, selected) || missionMatchesCompare(m, viewedRef.current)) {
+        completeIfNew(m);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, lesson.id]);
 
   return (
     <div className="flex flex-col md:flex-row gap-5 h-full flex-1 min-h-0">
-      {elements.length > 0 && (
+      {elements.length > 0 ? (
         <>
           {/* Left Panel: Info & Selection */}
           <div className="w-full md:w-[280px] lg:w-[320px] flex flex-col gap-4 overflow-y-auto pr-2 shrink-0 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
@@ -406,7 +515,17 @@ function ExploreTab({ lesson }: { lesson: Lesson }) {
               variant="outline"
               className="rounded-xl w-full border-border/50 bg-card/60 font-bold h-10 shadow-sm hover:bg-card/80 mt-2 shrink-0"
             >
-              <Link to="/tools/periodic-table">Bảng tuần hoàn ↗</Link>
+              <Link
+                to="/tools/periodic-table"
+                onClick={() => {
+                  // Mở tools → mark mission tools:periodic-table nếu có.
+                  for (const m of lesson.practice.missions) {
+                    if (missionMatchesTool(m, "periodic-table")) completeIfNew(m);
+                  }
+                }}
+              >
+                Bảng tuần hoàn ↗
+              </Link>
             </Button>
           </div>
 
@@ -435,33 +554,76 @@ function ExploreTab({ lesson }: { lesson: Lesson }) {
             )}
           </div>
         </>
+      ) : (
+        <EmptyExploreState lesson={lesson} completeIfNew={completeIfNew} />
       )}
     </div>
   );
 }
 
+function EmptyExploreState({
+  lesson,
+  completeIfNew,
+}: {
+  lesson: Lesson;
+  completeIfNew: (m: Mission) => void;
+}) {
+  const onMolecule = useCallback(
+    (formula: string) => {
+      for (const m of lesson.practice.missions) {
+        if (missionMatchesView(m, formula)) completeIfNew(m);
+      }
+    },
+    [lesson, completeIfNew],
+  );
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center text-center gap-4 p-8">
+      <div className="text-5xl">🧬</div>
+      <div>
+        <div className="font-bold text-lg">Bài này tập trung vào phân tử</div>
+        <div className="text-sm text-muted-foreground mt-1">
+          Mở các phân tử liên quan dưới đây hoặc chuyển sang tab Thực hành.
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2 justify-center">
+        {lesson.explore3D.molecules.map((f) => (
+          <Link
+            key={f}
+            to="/tools/molecules"
+            onClick={() => onMolecule(f)}
+            className="px-3 py-1.5 rounded-lg bg-card/60 border border-border/50 text-sm font-mono font-bold hover:bg-primary/20 hover:border-primary/40 hover:text-primary transition-all"
+          >
+            {f}
+          </Link>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // ── Practice Tab ──────────────────────────────────────────────────────────
-function PracticeTab({ lesson }: { lesson: Lesson }) {
+function PracticeTab({
+  lesson,
+  doneMissionIds,
+  completeIfNew,
+}: {
+  lesson: Lesson;
+  doneMissionIds: Set<string>;
+  completeIfNew: (m: Mission) => void;
+}) {
   const wetChallenge = getChallengeForLesson(lesson.id);
+  const totalMissions = lesson.practice.missions.length;
+  const completedMissions = lesson.practice.missions.filter((m) => doneMissionIds.has(m.id)).length;
   return (
     <div className="space-y-6 max-w-3xl mx-auto pb-4">
-      {lesson.practice.missions.length > 0 && (
-        <div className="rounded-3xl border border-border/50 bg-card/60 p-6 shadow-sm">
-          <h3 className="font-bold text-lg mb-4 flex items-center gap-2">
-            <span className="text-primary text-xl">🎯</span> Nhiệm vụ bài học
-          </h3>
-          <ul className="space-y-3">
-            {lesson.practice.missions.map((m) => (
-              <li
-                key={m.id}
-                className="flex items-start gap-3 p-3 rounded-2xl bg-card/40 border border-border/30"
-              >
-                <div className="mt-1 size-4 rounded-full border-2 border-primary/50 flex-shrink-0" />
-                <span className="font-medium text-sm leading-snug">{m.description}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+      {totalMissions > 0 && (
+        <MissionChecklist
+          lesson={lesson}
+          doneMissionIds={doneMissionIds}
+          completeIfNew={completeIfNew}
+          completed={completedMissions}
+          total={totalMissions}
+        />
       )}
 
       <div>
@@ -475,6 +637,7 @@ function PracticeTab({ lesson }: { lesson: Lesson }) {
             subtitle="Kéo thả tương tác · Không cần camera"
             lessonId={lesson.id}
             mode="sim"
+            recommended={lesson.practice.recommendedMode === "sim"}
           />
           <PracticeCard
             icon="📷"
@@ -482,7 +645,8 @@ function PracticeTab({ lesson }: { lesson: Lesson }) {
             subtitle="Dùng thẻ AR để điều khiển · Yêu cầu camera"
             lessonId={lesson.id}
             mode="ar"
-            highlight
+            recommended={lesson.practice.recommendedMode === "ar"}
+            highlight={lesson.practice.recommendedMode !== "sim"}
           />
         </div>
 
@@ -512,26 +676,129 @@ function PracticeTab({ lesson }: { lesson: Lesson }) {
   );
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────
-function InfoPill({
-  label,
-  value,
-  className = "",
+function MissionChecklist({
+  lesson,
+  doneMissionIds,
+  completeIfNew,
+  completed,
+  total,
 }: {
-  label: string;
-  value: string;
-  className?: string;
+  lesson: Lesson;
+  doneMissionIds: Set<string>;
+  completeIfNew: (m: Mission) => void;
+  completed: number;
+  total: number;
 }) {
+  const allDone = completed === total;
   return (
-    <div
-      className={`rounded-2xl bg-card/60 border border-border/50 p-4 shadow-sm flex flex-col justify-center ${className}`}
-    >
-      <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1">
-        {label}
+    <div className="rounded-3xl border border-border/50 bg-card/60 p-6 shadow-sm">
+      <div className="flex items-center justify-between mb-4 gap-3">
+        <h3 className="font-bold text-lg flex items-center gap-2">
+          <span className="text-primary text-xl">🎯</span> Nhiệm vụ bài học
+        </h3>
+        <span
+          className={`text-xs font-bold px-2.5 py-1 rounded-full border ${
+            allDone
+              ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/30"
+              : "text-muted-foreground bg-muted/50 border-border"
+          }`}
+        >
+          {completed}/{total}
+        </span>
       </div>
-      <div className="font-mono font-bold text-lg text-foreground">{value}</div>
+      <ul className="space-y-2">
+        {lesson.practice.missions.map((m) => (
+          <MissionItem
+            key={m.id}
+            mission={m}
+            done={doneMissionIds.has(m.id)}
+            completeIfNew={completeIfNew}
+          />
+        ))}
+      </ul>
+      {allDone && total > 0 && (
+        <div className="mt-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-sm text-emerald-400 font-bold flex items-center gap-2">
+          ✅ Hoàn thành tất cả nhiệm vụ — bài học đã được đánh dấu xong!
+        </div>
+      )}
     </div>
   );
+}
+
+function MissionItem({
+  mission,
+  done,
+  completeIfNew,
+}: {
+  mission: Mission;
+  done: boolean;
+  completeIfNew: (m: Mission) => void;
+}) {
+  const parsed = parseCompletionKey(mission.completionKey);
+  const autoTrack = parsed.kind === "react" || parsed.kind === "spawn" || parsed.kind === "balance";
+  return (
+    <li
+      className={`flex items-start gap-3 p-3 rounded-2xl border transition-colors ${
+        done ? "bg-emerald-500/5 border-emerald-500/30" : "bg-card/40 border-border/30"
+      }`}
+    >
+      <div className="mt-0.5 shrink-0">
+        {done ? (
+          <CheckCircle2 className="size-5 text-emerald-500" />
+        ) : (
+          <Circle className="size-5 text-muted-foreground" />
+        )}
+      </div>
+      <div className="flex-1 min-w-0">
+        <div className="font-medium text-sm leading-snug">{mission.description}</div>
+        <div className="mt-1 flex items-center gap-2 flex-wrap">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            {missionKindLabel(parsed.kind)}
+          </span>
+          {!done && !autoTrack && (
+            <button
+              onClick={() => completeIfNew(mission)}
+              className="text-[11px] font-bold text-primary hover:text-primary/80 underline-offset-2 hover:underline"
+            >
+              Đánh dấu đã làm
+            </button>
+          )}
+          {!done && autoTrack && (
+            <span className="text-[10px] font-medium text-muted-foreground italic">
+              Tự đánh dấu khi bạn thực hiện trong Lab
+            </span>
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+// missionKindLabel formats the parsed kind into a human label.
+function missionKindLabel(kind: ReturnType<typeof parseCompletionKey>["kind"]): string {
+  switch (kind) {
+    case "react":
+      return "Phản ứng (Lab)";
+    case "balance":
+      return "Cân bằng";
+    case "spawn":
+      return "Tạo phân tử (Lab)";
+    case "view":
+      return "Xem 3D";
+    case "compare":
+      return "So sánh";
+    case "tools":
+      return "Công cụ";
+    case "ar":
+      return "AR Lab";
+    case "sim":
+      return "Mô phỏng";
+    case "quiz":
+      return "Quiz";
+    case "manual":
+    default:
+      return "Tự đánh dấu";
+  }
 }
 
 function PracticeCard({
@@ -541,6 +808,7 @@ function PracticeCard({
   lessonId,
   mode,
   highlight,
+  recommended,
 }: {
   icon: string;
   title: string;
@@ -548,6 +816,7 @@ function PracticeCard({
   lessonId: string;
   mode: "sim" | "ar";
   highlight?: boolean;
+  recommended?: boolean;
 }) {
   const onEnter = () => appStore.enterLessonContext(lessonId);
   return (
@@ -562,6 +831,11 @@ function PracticeCard({
       }`}
     >
       {highlight && <div className="absolute top-0 left-0 w-full h-1 bg-gradient-primary" />}
+      {recommended && (
+        <span className="absolute top-3 right-3 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-primary/20 text-primary border border-primary/30">
+          Đề xuất
+        </span>
+      )}
 
       <div className="size-14 rounded-2xl bg-card/80 border border-border/50 shadow-sm flex items-center justify-center text-3xl group-hover:scale-110 transition-transform">
         {icon}
@@ -579,3 +853,6 @@ function PracticeCard({
     </Link>
   );
 }
+
+// Re-export icons used elsewhere — not actually used externally but kept to avoid
+// stripping imports the build relies on for production minification.

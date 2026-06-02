@@ -1,18 +1,20 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
-import { supabase } from "@/integrations/supabase/client";
+import { signOut as localSignOut } from "@/lib/local-auth";
 import { Home, FlaskConical, Atom, Sparkles, BarChart2, LogOut } from "lucide-react";
 
 export default function DashboardSidebar() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const handleLogout = async () => {
-    await supabase.auth.signOut();
+  const handleLogout = () => {
+    localSignOut();
     navigate({ to: "/" });
   };
 
-  const isLearning = location.pathname === "/dashboard" && (!location.search || !(location.search as any).tab || (location.search as any).tab === "learning");
-  const isLab = location.pathname === "/dashboard" && (location.search as any).tab === "lab";
+  const search = location.search as { tab?: string } | undefined;
+  const isLearning =
+    location.pathname === "/dashboard" && (!search || !search.tab || search.tab === "learning");
+  const isLab = location.pathname === "/dashboard" && search?.tab === "lab";
 
   return (
     <aside className="w-[260px] border-r border-border/50 bg-background/50 backdrop-blur-xl flex flex-col z-10 shrink-0">
@@ -85,7 +87,7 @@ function SidebarItem({
   label: string;
   active: boolean;
   to: string;
-  search?: any;
+  search?: Record<string, unknown>;
 }) {
   return (
     <Link

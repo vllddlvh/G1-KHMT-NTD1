@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
 import type { Molecule, Reaction } from "@/lib/chemistry";
 import {
   getChemistryApiConfig,
@@ -24,50 +23,36 @@ export function useChemistryData() {
       setLoading(true);
       setError(null);
       try {
-        const [supabaseResult, apiResult] = await Promise.allSettled([
-          fetchSupabaseChemistry(),
-          fetchExternalChemistryData(),
-        ]);
+        // Supabase đã tắt — chỉ dùng API ngoài (nếu cấu hình) + dữ liệu built-in.
+        const apiResult = await Promise.allSettled([fetchExternalChemistryData()]);
 
         if (cancelled) return;
 
-        let supabaseData: ChemistryData | null = null;
         let apiData: ChemistryData | null = null;
 
-        if (supabaseResult.status === "fulfilled") {
-          supabaseData = supabaseResult.value;
-        }
-        if (apiResult.status === "fulfilled") {
-          apiData = apiResult.value;
+        if (apiResult[0].status === "fulfilled") {
+          apiData = apiResult[0].value;
         } else if (import.meta.env.DEV) {
-          console.warn("External chemistry API failed", apiResult.reason);
+          console.warn("External chemistry API failed", apiResult[0].reason);
         }
 
         if (!apiConfigured) {
           apiData = null;
         }
 
-        // Nếu cả Supabase lẫn API đều lỗi, vẫn tiếp tục với dữ liệu rỗng và
-        // chỉ ghi nhận lỗi (để hiển thị nếu cần) — KHÔNG dừng lại, vì ta luôn
-        // muốn nạp dữ liệu phản ứng tích hợp sẵn (built-in) ở bước sau.
-        if (!supabaseData && !apiData) {
+        if (!apiData) {
           if (import.meta.env.DEV) {
-            console.warn(
-              "Không tải được hoá chất từ Supabase/API — dùng dữ liệu tích hợp sẵn.",
-              supabaseResult.status === "rejected" ? supabaseResult.reason : null,
-            );
+            console.warn("Không tải được hoá chất từ API ngoài — dùng dữ liệu tích hợp sẵn.");
           }
-          setError("Không kết nối được kho dữ liệu trực tuyến — đang dùng dữ liệu tích hợp sẵn.");
         }
 
         const merged = mergeChemistryData(
-          supabaseData ?? { molecules: [], reactions: [] },
+          { molecules: [], reactions: [] },
           apiData ?? { molecules: [], reactions: [] },
         );
 
         // Trộn thêm dữ liệu phản ứng tích hợp sẵn (built-in) để phòng thí
-        // nghiệm luôn có phản ứng để tương tác, kể cả khi DB trống/lỗi hoặc khi
-        // người dùng ghép các nguyên tử đơn lẻ.
+        // nghiệm luôn có phản ứng để tương tác.
         const withBuiltins = mergeWithBuiltins(merged);
 
         setMolecules(withBuiltins.molecules);
@@ -90,24 +75,6 @@ export function useChemistryData() {
   }, []);
 
   return { molecules, reactions, loading, error };
-}
-
-async function fetchSupabaseChemistry(): Promise<ChemistryData> {
-  const [m, r] = await Promise.all([
-    supabase.from("molecules").select("*").order("formula"),
-    supabase.from("reactions").select("*"),
-  ]);
-  if (m.error) throw m.error;
-  if (r.error) throw r.error;
-
-  const molecules = ((m.data ?? []) as unknown as Molecule[]).map((item) =>
-    normalizeMolecule(item, "supabase"),
-  );
-  const reactions = ((r.data ?? []) as unknown as Reaction[]).map((item) =>
-    normalizeReaction(item, "supabase"),
-  );
-
-  return { molecules, reactions };
 }
 
 // Trộn dữ liệu built-in vào dữ liệu đã merge. Tránh trùng lặp:

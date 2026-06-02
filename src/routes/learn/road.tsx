@@ -4,7 +4,7 @@ import { getLessonsByRoad, type Lesson } from "@/lib/lessons-data";
 import { Button } from "@/components/ui/button";
 import { LessonStatusBadge } from "@/components/LessonStatusBadge";
 import { useContentStore } from "@/hooks/use-content-store";
-import { CheckCircle2, Circle, Lock } from "lucide-react";
+import { CheckCircle2, Circle, Lock, Trophy } from "lucide-react";
 
 const searchSchema = z.object({ roadId: z.coerce.number().int().min(1).max(2).catch(1) });
 
@@ -37,19 +37,22 @@ function RoadPage() {
   const { lessonStatus, roadProgress } = useContentStore();
   const progress = roadProgress(id);
 
-  // Group by chapter
+  // Group by chapter (giữ thứ tự xuất hiện đầu tiên).
   const chapters = lessons.reduce<Record<string, Lesson[]>>((acc, l) => {
     if (!acc[l.chapter]) acc[l.chapter] = [];
     acc[l.chapter].push(l);
     return acc;
   }, {});
 
-  // Bài đầu tiên chưa hoàn thành — dùng cho CTA "tiếp tục".
-  const firstActionable = lessons.find((l) => lessonStatus(l.id) !== "completed") ?? lessons[0];
+  // Bài kế tiếp để học: ưu tiên in-progress → current → bài đầu tiên.
+  // Nếu road đã 100% → null (UI ẩn CTA "tiếp tục", hiện trophy).
+  const isComplete = progress.percent === 100 && progress.total > 0;
+  const inProgress = lessons.find((l) => lessonStatus(l.id) === "in-progress");
+  const current = lessons.find((l) => lessonStatus(l.id) === "current");
+  const nextLesson = inProgress ?? current ?? null;
 
   return (
     <div className="dark h-full bg-background text-foreground overflow-y-auto font-body flex flex-col relative">
-      {/* Background noise */}
       <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-[0.03] mix-blend-overlay pointer-events-none z-0" />
 
       <div className="mx-auto max-w-3xl px-6 py-8 relative z-10 flex-1 w-full">
@@ -63,7 +66,7 @@ function RoadPage() {
 
         <div className="flex items-center gap-5 mb-10">
           <span className="text-5xl drop-shadow-md">{meta.icon}</span>
-          <div>
+          <div className="min-w-0">
             <h1 className="text-3xl font-display font-bold">{meta.title}</h1>
             <p className="text-muted-foreground mt-1 font-medium">{lessons.length} bài học</p>
           </div>
@@ -83,6 +86,12 @@ function RoadPage() {
               style={{ width: `${progress.percent}%` }}
             />
           </div>
+          {isComplete && (
+            <div className="mt-4 flex items-center gap-2 text-sm font-bold text-emerald-400">
+              <Trophy className="size-4" /> Bạn đã hoàn thành Road này. Hãy thử ôn tập hoặc sang
+              road kế tiếp!
+            </div>
+          )}
         </div>
 
         {/* Chapters */}
@@ -94,7 +103,12 @@ function RoadPage() {
               </h2>
               <div className="rounded-3xl border border-border/50 bg-card/40 backdrop-blur-xl overflow-hidden divide-y divide-border/50 shadow-soft">
                 {chLessons.map((lesson) => (
-                  <LessonRow key={lesson.id} lesson={lesson} status={lessonStatus(lesson.id)} />
+                  <LessonRow
+                    key={lesson.id}
+                    lesson={lesson}
+                    status={lessonStatus(lesson.id)}
+                    isNext={nextLesson?.id === lesson.id}
+                  />
                 ))}
               </div>
             </div>
@@ -103,15 +117,51 @@ function RoadPage() {
 
         {/* Bottom CTA */}
         <div className="mt-12 pt-8 border-t border-border/50">
-          <Button
-            asChild
-            size="lg"
-            className="w-full rounded-full bg-gradient-primary hover:shadow-glow transition-all h-14 font-bold text-primary-foreground border-0 text-lg"
-          >
-            <Link to="/learn/lesson" search={{ lessonId: firstActionable.id }}>
-              {progress.completed > 0 ? "Tiếp tục học →" : "Bắt đầu bài 1 →"}
-            </Link>
-          </Button>
+          {isComplete ? (
+            <div className="flex flex-col sm:flex-row items-stretch gap-3">
+              <Button
+                asChild
+                size="lg"
+                variant="outline"
+                className="flex-1 rounded-full h-14 font-bold text-lg border-border/50 bg-card/60 hover:bg-card/80"
+              >
+                <Link to="/learn/lesson" search={{ lessonId: lessons[0].id }}>
+                  Ôn tập từ đầu
+                </Link>
+              </Button>
+              {id === 1 ? (
+                <Button
+                  asChild
+                  size="lg"
+                  className="flex-1 rounded-full bg-gradient-primary hover:shadow-glow transition-all h-14 font-bold text-primary-foreground border-0 text-lg"
+                >
+                  <Link to="/learn/road" search={{ roadId: 2 }}>
+                    Sang Road 2 →
+                  </Link>
+                </Button>
+              ) : (
+                <Button
+                  asChild
+                  size="lg"
+                  className="flex-1 rounded-full bg-gradient-primary hover:shadow-glow transition-all h-14 font-bold text-primary-foreground border-0 text-lg"
+                >
+                  <Link to="/progress">Xem thành tích 🏆</Link>
+                </Button>
+              )}
+            </div>
+          ) : nextLesson ? (
+            <Button
+              asChild
+              size="lg"
+              className="w-full rounded-full bg-gradient-primary hover:shadow-glow transition-all h-14 font-bold text-primary-foreground border-0 text-lg"
+            >
+              <Link to="/learn/lesson" search={{ lessonId: nextLesson.id }}>
+                {progress.completed > 0
+                  ? `Tiếp tục: Bài ${nextLesson.order} →`
+                  : `Bắt đầu Bài ${nextLesson.order} →`}
+              </Link>
+            </Button>
+          ) : null}
         </div>
       </div>
     </div>
@@ -121,21 +171,26 @@ function RoadPage() {
 function LessonRow({
   lesson,
   status,
+  isNext,
 }: {
   lesson: Lesson;
   status: "locked" | "current" | "completed" | "in-progress";
+  isNext: boolean;
 }) {
   const locked = status === "locked";
   const completed = status === "completed";
+  const active = status === "current" || status === "in-progress";
   return (
     <div
-      className={`flex items-center gap-5 px-6 py-5 transition-colors ${locked ? "opacity-50" : "hover:bg-card/60"}`}
+      className={`flex items-center gap-5 px-6 py-5 transition-colors ${
+        locked ? "opacity-60" : "hover:bg-card/60"
+      } ${isNext ? "bg-primary/5" : ""}`}
     >
       <div className="shrink-0 mt-0.5" aria-hidden="true">
         {completed && (
           <CheckCircle2 className="size-6 text-emerald-500 drop-shadow-[0_0_8px_rgba(16,185,129,0.4)]" />
         )}
-        {(status === "current" || status === "in-progress") && (
+        {active && (
           <Circle className="size-6 text-primary drop-shadow-[0_0_8px_rgba(45,212,191,0.5)] fill-primary/20" />
         )}
         {locked && <Lock className="size-5 text-muted-foreground" />}
@@ -147,11 +202,16 @@ function LessonRow({
         <div className="font-bold text-foreground text-[16px] truncate">
           Bài {lesson.order}: {lesson.title}
         </div>
-        <div className="mt-2">
+        <div className="mt-2 flex items-center gap-2 flex-wrap">
           <LessonStatusBadge status={status} />
+          {isNext && !completed && (
+            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-primary/20 text-primary border border-primary/30">
+              Tiếp theo
+            </span>
+          )}
         </div>
       </div>
-      {/* Road 2 soft-lock: vẫn cho vào học (presentational only). */}
+      {/* Road 2 soft-lock: vẫn cho vào học. */}
       <Link
         to="/learn/lesson"
         search={{ lessonId: lesson.id }}
@@ -161,7 +221,7 @@ function LessonRow({
             : "bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm"
         }`}
       >
-        {completed ? "Ôn tập" : "Học ngay"}
+        {completed ? "Ôn tập" : active ? "Tiếp tục" : "Học ngay"}
       </Link>
     </div>
   );

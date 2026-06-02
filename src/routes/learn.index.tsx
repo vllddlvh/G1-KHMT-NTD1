@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { BookOpen, FlaskConical, Trophy, ArrowRight } from "lucide-react";
+import { BookOpen, FlaskConical, Trophy, ArrowRight, Flame, Sparkles } from "lucide-react";
 import { ROAD1_LESSONS, ROAD2_LESSONS } from "@/lib/lessons-data";
 import { useContentStore } from "@/hooks/use-content-store";
 
@@ -19,23 +19,82 @@ export const Route = createFileRoute("/learn/")({
 });
 
 function LearnPage() {
-  const { roadProgress } = useContentStore();
+  const { roadProgress, currentLesson, streak, lessonsCompleted } = useContentStore();
   const road1 = roadProgress(1);
   const road2 = roadProgress(2);
   const road1Done = road1.percent === 100;
+  const totalLessons = ROAD1_LESSONS.length + ROAD2_LESSONS.length;
+  const overallPercent =
+    totalLessons === 0 ? 0 : Math.round((lessonsCompleted / totalLessons) * 100);
 
   return (
     <div className="h-full bg-background overflow-y-auto flex flex-col">
       <div className="mx-auto max-w-4xl px-4 md:px-6 py-10 flex-1 w-full">
-        <div className="mb-8">
-          <h1 className="text-3xl font-display font-bold">Lộ trình học của bạn</h1>
-          <p className="text-muted-foreground mt-2">
-            Học Hoá theo thứ tự — từ nền tảng đến nâng cao.
-          </p>
+        {/* Header */}
+        <div className="mb-8 flex items-start justify-between gap-4 flex-wrap">
+          <div>
+            <h1 className="text-3xl font-display font-bold">Lộ trình học của bạn</h1>
+            <p className="text-muted-foreground mt-2">
+              Học Hoá theo thứ tự — từ nền tảng đến nâng cao.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <StatPill
+              icon={<Flame className="size-4 text-orange-500" />}
+              label={streak === 0 ? "Bắt đầu hôm nay" : `${streak} ngày`}
+              hint="Streak"
+            />
+            <StatPill
+              icon={<Sparkles className="size-4 text-primary" />}
+              label={`${lessonsCompleted}/${totalLessons}`}
+              hint="Bài đã xong"
+            />
+          </div>
         </div>
 
+        {/* Continue learning CTA */}
+        {currentLesson && (
+          <div className="mb-8 rounded-3xl border border-primary/30 bg-gradient-to-br from-primary/10 via-card to-card p-6 shadow-soft relative overflow-hidden">
+            <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-[0.04] mix-blend-overlay pointer-events-none" />
+            <div className="relative z-10 flex flex-col sm:flex-row sm:items-center gap-4">
+              <div className="flex-1 min-w-0">
+                <div className="text-xs font-bold uppercase tracking-widest text-primary">
+                  Tiếp tục bài học
+                </div>
+                <div className="font-display font-bold text-xl mt-1 truncate">
+                  Bài {currentLesson.order}: {currentLesson.title}
+                </div>
+                <div className="text-sm text-muted-foreground mt-1 truncate">
+                  {currentLesson.chapter}
+                </div>
+              </div>
+              <Button
+                asChild
+                size="lg"
+                className="rounded-full bg-gradient-primary hover:shadow-glow text-primary-foreground border-0 font-bold shrink-0"
+              >
+                <Link to="/learn/lesson" search={{ lessonId: currentLesson.id }}>
+                  Vào học <ArrowRight className="ml-1.5 size-4" />
+                </Link>
+              </Button>
+            </div>
+            <div className="relative z-10 mt-4">
+              <div className="flex justify-between text-[11px] text-muted-foreground mb-1.5 font-bold uppercase tracking-wider">
+                <span>Tiến độ tổng</span>
+                <span>{overallPercent}%</span>
+              </div>
+              <div className="h-2 rounded-full bg-muted/60 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-primary transition-all duration-500"
+                  style={{ width: `${overallPercent}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Roads */}
         <div className="space-y-6">
-          {/* Road 1 */}
           <RoadCard
             roadId={1}
             icon="🧪"
@@ -54,7 +113,6 @@ function LearnPage() {
             softLocked={false}
           />
 
-          {/* Road 2 — soft-locked cho tới khi xong Road 1, nhưng vẫn vào được */}
           <RoadCard
             roadId={2}
             icon="⚗️"
@@ -100,6 +158,21 @@ function LearnPage() {
   );
 }
 
+function StatPill({ icon, label, hint }: { icon: React.ReactNode; label: string; hint: string }) {
+  return (
+    <div
+      className="flex items-center gap-2 rounded-full border border-border bg-card/60 backdrop-blur-xl px-3 py-1.5 shadow-soft"
+      title={hint}
+    >
+      {icon}
+      <span className="text-xs font-bold text-foreground">{label}</span>
+      <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider hidden sm:inline">
+        {hint}
+      </span>
+    </div>
+  );
+}
+
 function RoadCard({
   roadId,
   icon,
@@ -124,14 +197,28 @@ function RoadCard({
   softLocked: boolean;
 }) {
   const started = completed > 0;
+  const done = percent === 100 && lessonsCount > 0;
   return (
     <div
-      className={`rounded-3xl border p-6 transition ${softLocked ? "bg-muted/20 border-border" : "bg-card border-border hover:shadow-soft"}`}
+      className={`rounded-3xl border p-6 transition ${
+        softLocked
+          ? "bg-muted/20 border-border"
+          : done
+            ? "bg-card border-emerald-500/30 hover:shadow-soft"
+            : "bg-card border-border hover:shadow-soft"
+      }`}
     >
       <div className="flex items-start gap-4">
         <span className={`text-4xl ${softLocked ? "opacity-70" : ""}`}>{icon}</span>
         <div className="flex-1 min-w-0">
-          <h2 className="text-xl font-display font-bold">{title}</h2>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-xl font-display font-bold">{title}</h2>
+            {done && (
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                Hoàn thành
+              </span>
+            )}
+          </div>
           <p className="text-muted-foreground text-sm mt-0.5">{subtitle}</p>
           <div className="flex gap-4 mt-3 text-xs text-muted-foreground">
             <span>📖 {lessonsCount} bài học</span>
@@ -161,14 +248,20 @@ function RoadCard({
             ))}
           </div>
 
-          <div className="mt-5 flex items-center gap-3">
+          <div className="mt-5 flex items-center gap-3 flex-wrap">
             <Button
               asChild
               className={softLocked ? "rounded-full" : "rounded-full bg-gradient-primary"}
               variant={softLocked ? "secondary" : "default"}
             >
               <Link to="/learn/road" search={{ roadId: roadId }}>
-                {softLocked ? "Bỏ qua và học" : started ? "Tiếp tục" : `Bắt đầu Road ${roadId}`}
+                {softLocked
+                  ? "Bỏ qua và học"
+                  : done
+                    ? `Ôn tập Road ${roadId}`
+                    : started
+                      ? "Tiếp tục"
+                      : `Bắt đầu Road ${roadId}`}
                 <ArrowRight className="ml-1.5 h-4 w-4" />
               </Link>
             </Button>

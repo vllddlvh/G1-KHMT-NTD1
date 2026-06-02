@@ -1,8 +1,6 @@
 import { createFileRoute, useNavigate, redirect } from "@tanstack/react-router";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/hooks/use-auth";
 import {
   setOnboarding,
   readContent,
@@ -41,7 +39,6 @@ const STEPS = [
 ] as const;
 
 function OnboardingPage() {
-  const { user } = useAuth();
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
   const [grade, setGrade] = useState<string>("");
@@ -63,16 +60,6 @@ function OnboardingPage() {
 
       // Lưu trạng thái onboarding vào Content_Store (localStorage).
       setOnboarding(gradeValue, roadValue);
-
-      if (user) {
-        // Tạo row user_progress nếu chưa có.
-        await supabase
-          .from("user_progress")
-          .upsert(
-            { user_id: user.id, molecules_spawned: 0, reactions_triggered: 0 },
-            { onConflict: "user_id" },
-          );
-      }
       navigate({ to: "/dashboard" });
     } catch {
       toast.error("Không thể lưu thông tin, thử lại sau.");
