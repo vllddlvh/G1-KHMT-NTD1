@@ -10,7 +10,9 @@ let enabled = true;
 function ensureCtx(): AudioContext | null {
   if (typeof window === "undefined") return null;
   if (!ctx) {
-    const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AC =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AC) return null;
     ctx = new AC();
     master = ctx.createGain();
@@ -170,4 +172,74 @@ export function playPuff() {
   src.connect(filter).connect(gain).connect(master);
   src.start(now);
   src.stop(now + 0.45);
+}
+
+// ── Voice over (Text-to-Speech) ─────────────────────────────────────────────
+//
+// Sử dụng Web Speech API có sẵn trong trình duyệt — không cần backend.
+// Tự động chọn giọng tiếng Việt nếu có; fallback về giọng mặc định.
+
+let ttsEnabled = false;
+let cachedVoice: SpeechSynthesisVoice | null = null;
+let voicesLoaded = false;
+
+function pickVietnameseVoice(): SpeechSynthesisVoice | null {
+  if (typeof window === "undefined" || !window.speechSynthesis) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (voices.length === 0) return null;
+  // Ưu tiên giọng có lang khớp 'vi'.
+  const vi = voices.find((v) => v.lang.toLowerCase().startsWith("vi"));
+  if (vi) return vi;
+  // Fallback: giọng mặc định.
+  return voices[0];
+}
+
+/** Bật/tắt voice over. Khi bật, các call `speak` mới sẽ phát; lệnh đang phát không bị ngắt. */
+export function setVoiceEnabled(on: boolean): void {
+  ttsEnabled = on;
+  if (!on && typeof window !== "undefined") {
+    window.speechSynthesis?.cancel();
+  }
+  // Lazy-load voices (Chrome cần event 'voiceschanged' trước khi list available).
+  if (on && typeof window !== "undefined" && window.speechSynthesis && !voicesLoaded) {
+    cachedVoice = pickVietnameseVoice();
+    if (!cachedVoice) {
+      window.speechSynthesis.addEventListener(
+        "voiceschanged",
+        () => {
+          cachedVoice = pickVietnameseVoice();
+          voicesLoaded = true;
+        },
+        { once: true },
+      );
+    } else {
+      voicesLoaded = true;
+    }
+  }
+}
+
+export function isVoiceEnabled(): boolean {
+  return ttsEnabled;
+}
+
+/**
+ * Đọc một đoạn văn bản tiếng Việt. No-op nếu voice over đang tắt hoặc trình
+ * duyệt không hỗ trợ. Tự huỷ utterance đang phát trước khi phát mới (anti-spam).
+ */
+export function speak(text: string): void {
+  if (!ttsEnabled) return;
+  if (typeof window === "undefined" || !window.speechSynthesis) return;
+  if (!text.trim()) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "vi-VN";
+    utter.rate = 1.0;
+    utter.pitch = 1.0;
+    utter.volume = enabled ? 1.0 : 0; // tôn trọng cờ sound chung
+    if (cachedVoice) utter.voice = cachedVoice;
+    window.speechSynthesis.speak(utter);
+  } catch {
+    /* ignore — speech synth not available */
+  }
 }

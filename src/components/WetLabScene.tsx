@@ -25,12 +25,20 @@ type Props = {
   selectedReagent: string | null;
   selectedReagentColor?: string | null;
   heatedTube: number | null;
+  /** "pour" = rót cả lọ; "pipette" = nhỏ giọt khi click. */
+  pourMode?: "pour" | "pipette";
+  /** Nguồn chuyển dung dịch (khi user chọn ống nguồn để chuyển sang ống đích). */
+  transferSource?: number | null;
+  /** Khi user kết thúc chọn dst hoặc huỷ → callback. */
+  onTransferEnd?: () => void;
   onPour?: (tubeIndex: number, reagentId: string) => void;
   onReaction?: (tubeIndex: number, reaction: LabReaction) => void;
   onTubesChange?: (tubes: TubeView[]) => void;
   resetSignal: number;
   /** Tăng để đổ bỏ riêng ống đang chọn (activeTube). */
   clearTubeSignal?: number;
+  /** Tăng để khuấy ống đang chọn (UI button). */
+  stirSignal?: number;
   activeTube: number | null;
   onSelectTube?: (index: number | null) => void;
 };
@@ -39,6 +47,27 @@ type Pour = {
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
   t: number;
+};
+
+type Splash = {
+  points: THREE.Points;
+  geom: THREE.BufferGeometry;
+  mat: THREE.PointsMaterial;
+  vel: Float32Array;
+  tube: TubeState;
+  start: number;
+  life: number;
+  /** "splash" rơi theo gravity; "swirl" giữ vận tốc tangent + damp nhẹ. */
+  kind?: "splash" | "swirl";
+};
+
+type Shockwave = {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  geom: THREE.RingGeometry;
+  tube: TubeState;
+  start: number;
+  life: number;
 };
 
 type TubeState = {
@@ -73,6 +102,10 @@ type TubeState = {
   ripple: number; // biên độ gợn sóng mặt chất lỏng
   reacted: boolean;
   shakeUntil: number;
+  /** Đang khuấy: thời điểm hết khuấy (performance.now()). */
+  stirUntil: number;
+  /** Vortex visual đi kèm khi đang khuấy. */
+  vortex?: THREE.Mesh;
 };
 
 const TUBE_HEIGHT = 2.6;
@@ -84,11 +117,15 @@ export default function WetLabScene({
   selectedReagent,
   selectedReagentColor,
   heatedTube,
+  pourMode = "pour",
+  transferSource = null,
+  onTransferEnd,
   onPour,
   onReaction,
   onTubesChange,
   resetSignal,
   clearTubeSignal = 0,
+  stirSignal = 0,
   activeTube,
   onSelectTube,
 }: Props) {
@@ -100,24 +137,33 @@ export default function WetLabScene({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const tubesRef = useRef<TubeState[]>([]);
   const poursRef = useRef<Pour[]>([]);
+  const splashesRef = useRef<Splash[]>([]);
+  const shockwavesRef = useRef<Shockwave[]>([]);
+  const cameraShakeRef = useRef({ amount: 0, until: 0 });
 
   const selectedReagentRef = useRef(selectedReagent);
   const selectedColorRef = useRef(selectedReagentColor);
   const heatedTubeRef = useRef(heatedTube);
   const activeTubeRef = useRef(activeTube);
+  const pourModeRef = useRef(pourMode);
+  const transferSourceRef = useRef(transferSource);
   const onPourRef = useRef(onPour);
   const onReactionRef = useRef(onReaction);
   const onTubesChangeRef = useRef(onTubesChange);
   const onSelectTubeRef = useRef(onSelectTube);
+  const onTransferEndRef = useRef(onTransferEnd);
 
   selectedReagentRef.current = selectedReagent;
   selectedColorRef.current = selectedReagentColor;
   heatedTubeRef.current = heatedTube;
   activeTubeRef.current = activeTube;
+  pourModeRef.current = pourMode;
+  transferSourceRef.current = transferSource;
   onPourRef.current = onPour;
   onReactionRef.current = onReaction;
   onTubesChangeRef.current = onTubesChange;
   onSelectTubeRef.current = onSelectTube;
+  onTransferEndRef.current = onTransferEnd;
 
   const orbitRef = useRef({
     theta: 0.0,
@@ -235,36 +281,252 @@ export default function WetLabScene({
     poursRef.current.push({ mesh, mat, t: 0 });
   };
 
-  const pourInto = (tube: TubeState, reagentId: string) => {
+  // Splash: bắn vài hạt nhỏ ra khỏi miệng ống khi dòng chảy chạm vào.
+  const spawnSplash = (tube: TubeState, colorHex: string) => {
+    const count = 16;
+    const geo = new THREE.BufferGeometry();
+    const pos = new Float32Array(count * 3);
+    const vel = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * TUBE_INNER * 1.2;
+      pos[i * 3] = Math.cos(a) * r;
+      pos[i * 3 + 1] = -TUBE_HEIGHT / 2 + tube.level * (TUBE_HEIGHT - 0.2) + 0.1;
+      pos[i * 3 + 2] = Math.sin(a) * r;
+      vel[i * 3] = (Math.random() - 0.5) * 1.4;
+      vel[i * 3 + 1] = 1.2 + Math.random() * 0.8;
+      vel[i * 3 + 2] = (Math.random() - 0.5) * 1.4;
+    }
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      color: colorHex,
+      size: 0.08,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    });
+    const pts = new THREE.Points(geo, mat);
+    tube.group.add(pts);
+    splashesRef.current.push({
+      points: pts,
+      geom: geo,
+      mat,
+      vel,
+      tube,
+      start: performance.now(),
+      life: 0.6,
+    });
+  };
+
+  // Color swirl: một dải mây màu xoáy bên trong ống nghiệm khi rót hoá chất
+  // mới — gợi ý chất đang khuếch tán/hoà trộn vào dung dịch hiện tại.
+  const spawnColorSwirl = (tube: TubeState, colorHex: string) => {
+    if (tube.level < 0.05) return; // ống gần trống — không có dung dịch để hoà
+    const count = 36;
+    const geo = new THREE.BufferGeometry();
+    const pos = new Float32Array(count * 3);
+    const vel = new Float32Array(count * 3);
+    const liquidTopY = -TUBE_HEIGHT / 2 + tube.level * (TUBE_HEIGHT - 0.2);
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + Math.random() * 0.4;
+      const r = Math.random() * TUBE_INNER * 0.85;
+      pos[i * 3] = Math.cos(a) * r;
+      // Bắt đầu từ ngay dưới mặt thoáng.
+      pos[i * 3 + 1] = liquidTopY - 0.05 - Math.random() * 0.15;
+      pos[i * 3 + 2] = Math.sin(a) * r;
+      // Vận tốc tangent (xoáy quanh trục) + nhẹ nhàng đi xuống.
+      vel[i * 3] = -Math.sin(a) * 0.6;
+      vel[i * 3 + 1] = -0.2 - Math.random() * 0.3;
+      vel[i * 3 + 2] = Math.cos(a) * 0.6;
+    }
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      color: colorHex,
+      size: 0.13,
+      transparent: true,
+      opacity: 0.7,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const pts = new THREE.Points(geo, mat);
+    tube.group.add(pts);
+    splashesRef.current.push({
+      points: pts,
+      geom: geo,
+      mat,
+      vel,
+      tube,
+      start: performance.now(),
+      life: 1.4,
+      kind: "swirl",
+    });
+  };
+
+  // Shockwave: vòng sáng lan toả tại miệng ống khi phản ứng mạnh xảy ra.
+  const spawnShockwave = (tube: TubeState, colorHex: string) => {
+    const geom = new THREE.RingGeometry(TUBE_INNER * 1.2, TUBE_INNER * 1.4, 32);
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.position.set(0, -TUBE_HEIGHT / 2 + tube.level * (TUBE_HEIGHT - 0.2) + 0.05, 0);
+    mesh.rotation.x = -Math.PI / 2;
+    tube.group.add(mesh);
+    shockwavesRef.current.push({
+      mesh,
+      mat,
+      geom,
+      tube,
+      start: performance.now(),
+      life: 0.7,
+    });
+  };
+
+  // Camera shake mạnh khi phản ứng dữ dội (violent intensity).
+  const triggerCameraShake = (amount: number, duration = 0.4) => {
+    cameraShakeRef.current.amount = Math.max(cameraShakeRef.current.amount, amount);
+    cameraShakeRef.current.until = performance.now() + duration * 1000;
+  };
+
+  // Khuấy ống nghiệm — tạo vortex visual + làm phản ứng nhanh hơn.
+  const stirTube = (tube: TubeState) => {
+    tube.stirUntil = performance.now() + 1500;
+    tube.ripple = Math.max(tube.ripple, 1.2);
+    if (!tube.vortex) {
+      // Vẽ một disc xoay nhẹ ngay dưới mặt chất lỏng để gợi ý "đang khuấy".
+      const geom = new THREE.RingGeometry(TUBE_INNER * 0.2, TUBE_INNER * 0.95, 24);
+      const mat = new THREE.MeshBasicMaterial({
+        color: "#7dd3fc",
+        transparent: true,
+        opacity: 0.3,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      tube.group.add(mesh);
+      tube.vortex = mesh;
+    }
+  };
+
+  const pourInto = (tube: TubeState, reagentId: string, opts?: { amount?: number }) => {
     const reagent = getReagent(reagentId);
     if (!reagent) return;
 
-    tube.contents.push(reagentId);
+    // pipette = nhỏ giọt nhỏ (0.06); rót cả lọ = lượng mặc định.
+    const amount = opts?.amount ?? null;
+    const isDrop = amount !== null;
+
+    // Pipette mode: chỉ ghi reagent vào contents nếu chưa có để tránh đếm
+    // 10 giọt = 10 lần phản ứng. Vẫn cộng level + animation cho mỗi lần nhỏ.
+    if (!isDrop || !tube.contents.includes(reagentId)) {
+      tube.contents.push(reagentId);
+    }
     spawnPourStream(tube, reagent.color);
-    tube.shakeUntil = performance.now() + 250;
-    tube.ripple = 1;
+    setTimeout(() => spawnSplash(tube, reagent.color), 360);
+    if (tube.contents.length > 1 && !isDrop) {
+      setTimeout(() => spawnColorSwirl(tube, reagent.color), 420);
+    } else if (tube.contents.length > 1 && isDrop) {
+      // Pipette tạo swirl mini.
+      setTimeout(() => spawnColorSwirl(tube, reagent.color), 360);
+    }
+    tube.shakeUntil = performance.now() + (isDrop ? 150 : 250);
+    tube.ripple = isDrop ? 0.5 : 1;
     playClink();
     playPour();
 
-    const add = reagent.phase === "liquid" || reagent.phase === "indicator" ? 0.3 : 0.08;
-    tube.targetLevel = Math.min(0.9, tube.targetLevel + add);
-    if (tube.targetLevel < 0.18) tube.targetLevel = 0.3;
+    let add = reagent.phase === "liquid" || reagent.phase === "indicator" ? 0.3 : 0.08;
+    if (isDrop) add = amount ?? 0.06;
+    tube.targetLevel = Math.min(0.92, tube.targetLevel + add);
+    if (!isDrop && tube.targetLevel < 0.18) tube.targetLevel = 0.3;
 
     const rc = new THREE.Color(reagent.color);
     if (tube.contents.length === 1) tube.targetColor.copy(rc);
-    else tube.targetColor.lerp(rc, 0.5);
+    else tube.targetColor.lerp(rc, isDrop ? 0.18 : 0.5);
 
     onPourRef.current?.(tube.index, reagentId);
 
     updateTubeLabel(tube);
+    updateFlameColor(tube);
 
     const heated = heatedTubeRef.current === tube.index;
     const reaction = findLabReaction(tube.contents, heated);
     if (reaction && !tube.reacted) {
-      // chờ dòng chảy chạm đáy rồi mới phản ứng
       setTimeout(() => applyReaction(tube, reaction), 450);
     }
     emitTubes();
+  };
+
+  // Chuyển một phần dung dịch từ ống src → ống dst. Hợp nhất contents (set), trộn
+  // màu và mực chất lỏng. Nếu hỗn hợp mới khớp một phản ứng — kích phản ứng.
+  const transferLiquid = (src: TubeState, dst: TubeState, ratio = 0.5) => {
+    if (src.level <= 0.001) return;
+    const moveLevel = Math.min(src.targetLevel * ratio, 0.92 - dst.targetLevel);
+    if (moveLevel <= 0.005) return;
+
+    // Visual: dòng chảy giữa 2 ống (tạo pour stream xuất phát từ src).
+    spawnTransferStream(src, dst, src.color.getHexString());
+    // Splash khi chạm dst.
+    setTimeout(() => spawnSplash(dst, "#" + src.color.getHexString()), 450);
+    setTimeout(() => spawnColorSwirl(dst, "#" + src.color.getHexString()), 520);
+
+    src.targetLevel = Math.max(0.0, src.targetLevel - moveLevel);
+    dst.targetLevel = Math.min(0.92, dst.targetLevel + moveLevel);
+
+    // Hợp nhất contents (giữ duy nhất, không trùng).
+    for (const id of src.contents) {
+      if (!dst.contents.includes(id)) dst.contents.push(id);
+    }
+
+    // Trộn màu — kéo dst về phía src.
+    dst.targetColor.lerp(src.color, 0.5);
+
+    src.shakeUntil = performance.now() + 300;
+    dst.shakeUntil = performance.now() + 350;
+    dst.ripple = 1.2;
+    playPour();
+
+    updateTubeLabel(dst);
+    updateFlameColor(dst);
+
+    const heated = heatedTubeRef.current === dst.index;
+    const reaction = findLabReaction(dst.contents, heated);
+    if (reaction && !dst.reacted) {
+      setTimeout(() => applyReaction(dst, reaction), 500);
+    }
+    emitTubes();
+  };
+
+  // Pour stream từ src tới dst (cong nhẹ — bezier 3 điểm bằng cách spawn nhiều
+  // dòng nhỏ dọc đường cong). Dùng cylinder thẳng cho đơn giản trước.
+  const spawnTransferStream = (src: TubeState, dst: TubeState, colorHex: string) => {
+    const scene = sceneRef.current!;
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3();
+    src.group.getWorldPosition(a);
+    dst.group.getWorldPosition(b);
+    a.y += TUBE_HEIGHT / 2 + 0.4;
+    b.y += TUBE_HEIGHT / 2;
+
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const len = dir.length();
+    const geo = new THREE.CylinderGeometry(0.06, 0.06, len, 8, 1, true);
+    const mat = new THREE.MeshBasicMaterial({
+      color: "#" + colorHex,
+      transparent: true,
+      opacity: 0.7,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(a).addScaledVector(dir, 0.5);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+    scene.add(mesh);
+    poursRef.current.push({ mesh, mat, t: 0 });
   };
 
   const applyReaction = (tube: TubeState, reaction: LabReaction) => {
@@ -276,6 +538,12 @@ export default function WetLabScene({
     const intensity = eff.intensity ?? "gentle";
     const rate = intensity === "violent" ? 2.4 : intensity === "vigorous" ? 1.6 : 1;
 
+    // Shockwave + camera shake để nhấn mạnh phản ứng.
+    const shockColor = eff.precipitate ?? eff.gasColor ?? eff.colorChange ?? eff.glow ?? "#7dd3fc";
+    spawnShockwave(tube, shockColor);
+    if (intensity === "violent") triggerCameraShake(0.18, 0.5);
+    else if (intensity === "vigorous") triggerCameraShake(0.1, 0.35);
+
     if (eff.colorChange) tube.targetColor.set(eff.colorChange);
     if (eff.gas) {
       startBubbles(tube, eff.gasColor ?? "#ffffff", rate);
@@ -285,6 +553,9 @@ export default function WetLabScene({
       tube.fizzSound = startFizz(
         intensity === "violent" ? 0.95 : intensity === "vigorous" ? 0.65 : 0.4,
       );
+      // Mất khí → mức chất lỏng giảm dần (vật lý đúng hơn).
+      const drop = intensity === "violent" ? 0.18 : intensity === "vigorous" ? 0.1 : 0.04;
+      tube.targetLevel = Math.max(0.05, tube.targetLevel - drop);
     }
     if (eff.precipitate) startPrecipitate(tube, eff.precipitate);
     if (eff.smoke) startSmoke(tube, eff.smoke);
@@ -381,6 +652,40 @@ export default function WetLabScene({
     tube.group.add(pts);
     tube.precipitate = pts;
     tube.precipY = yArr;
+
+    // Sparkle burst — vài hạt sáng nhỏ phát ra ngay khi kết tủa hình thành.
+    const sparkCount = 22;
+    const sparkGeo = new THREE.BufferGeometry();
+    const sparkPos = new Float32Array(sparkCount * 3);
+    const sparkVel = new Float32Array(sparkCount * 3);
+    for (let i = 0; i < sparkCount; i++) {
+      sparkPos[i * 3] = (Math.random() - 0.5) * TUBE_INNER * 1.4;
+      sparkPos[i * 3 + 1] = -TUBE_HEIGHT / 2 + tube.level * (TUBE_HEIGHT - 0.2) * 0.5;
+      sparkPos[i * 3 + 2] = (Math.random() - 0.5) * TUBE_INNER * 1.4;
+      sparkVel[i * 3] = (Math.random() - 0.5) * 0.5;
+      sparkVel[i * 3 + 1] = 0.3 + Math.random() * 0.4;
+      sparkVel[i * 3 + 2] = (Math.random() - 0.5) * 0.5;
+    }
+    sparkGeo.setAttribute("position", new THREE.BufferAttribute(sparkPos, 3));
+    const sparkMat = new THREE.PointsMaterial({
+      color: "#ffffff",
+      size: 0.06,
+      transparent: true,
+      opacity: 1,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const sparkPts = new THREE.Points(sparkGeo, sparkMat);
+    tube.group.add(sparkPts);
+    splashesRef.current.push({
+      points: sparkPts,
+      geom: sparkGeo,
+      mat: sparkMat,
+      vel: sparkVel,
+      tube,
+      start: performance.now(),
+      life: 0.9,
+    });
   };
 
   const startSmoke = (tube: TubeState, colorHex: string) => {
@@ -468,12 +773,54 @@ export default function WetLabScene({
     return g;
   };
 
+  // Flame test: nếu có muối kim loại trong ống đang đun, đổi màu lửa.
+  // Bảng quy ước phổ biến trong giáo dục:
+  //   Na (mọi muối có Na) → vàng cam · K → tím · Cu → xanh lá · Fe → vàng/cam
+  //   Pb → xanh nhạt · Ba → xanh lá nhạt · Ca → đỏ cam.
+  const FLAME_COLORS: Record<string, string> = {
+    nacl: "#ffb300",
+    naoh: "#ffb300",
+    na2so4: "#ffb300",
+    na2co3: "#ffb300",
+    ki: "#9b59ff",
+    cuso4: "#5cd17b",
+    fecl3: "#ff8a3b",
+    pb_no3: "#a8d8ff",
+    bacl2: "#a4f0a4",
+    caco3: "#ff5e3b",
+  };
+
+  const updateFlameColor = (tube: TubeState) => {
+    if (!tube.flame) return;
+    let color = "#ffb74d"; // mặc định cam
+    let inner = "#4fc3f7"; // xanh dương lõi
+    for (const id of tube.contents) {
+      if (FLAME_COLORS[id]) {
+        color = FLAME_COLORS[id];
+        // lõi ngọn lửa cho hiệu ứng kim loại — sáng hơn 1 chút.
+        inner = lightenHex(color, 0.4);
+        break; // ưu tiên muối đầu tiên (đủ visual)
+      }
+    }
+    const outerMesh = tube.flame.userData.outer as THREE.Mesh;
+    const innerMesh = tube.flame.userData.inner as THREE.Mesh;
+    (outerMesh.material as THREE.MeshBasicMaterial).color.set(color);
+    (innerMesh.material as THREE.MeshBasicMaterial).color.set(inner);
+  };
+
+  // Helper: lighten hex màu k phần trăm về phía trắng (0..1).
+  function lightenHex(hex: string, k: number): string {
+    const c = new THREE.Color(hex).lerp(new THREE.Color("#ffffff"), k);
+    return `#${c.getHexString()}`;
+  }
+
   const setHeated = (tube: TubeState, on: boolean) => {
     if (on && !tube.flame) {
       const flame = buildFlame();
       flame.position.set(0, -TUBE_HEIGHT / 2 - 1.15, 0);
       tube.group.add(flame);
       tube.flame = flame;
+      updateFlameColor(tube);
       startHeatGlow(tube);
       tube.sizzleSound?.stop();
       tube.sizzleSound = startSizzle();
@@ -515,6 +862,12 @@ export default function WetLabScene({
     tube.precipitate = undefined;
     tube.smoke = undefined;
     tube.steam = undefined;
+    if (tube.vortex) {
+      tube.group.remove(tube.vortex);
+      tube.vortex.geometry.dispose();
+      (tube.vortex.material as THREE.Material).dispose();
+      tube.vortex = undefined;
+    }
     if (tube.glowDisk) {
       tube.group.remove(tube.glowDisk);
       tube.glowDisk = undefined;
@@ -522,6 +875,7 @@ export default function WetLabScene({
     tube.fizzSound?.stop();
     tube.fizzSound = null;
     tube.hot = 0;
+    tube.stirUntil = 0;
     setHeated(tube, false);
   };
 
@@ -803,6 +1157,7 @@ export default function WetLabScene({
         ripple: 0,
         reacted: false,
         shakeUntil: 0,
+        stirUntil: 0,
       });
     }
     tubesRef.current = tubes;
@@ -857,13 +1212,45 @@ export default function WetLabScene({
       setNdc(e);
       const tube = pickTube();
       if (!tube) {
+        // Click ngoài ống — nếu đang trong transfer mode → huỷ.
+        if (transferSourceRef.current !== null) {
+          onTransferEndRef.current?.();
+        }
         onSelectTubeRef.current?.(null);
         return;
       }
+
+      // Transfer mode: nếu đã chọn nguồn → ống vừa click là đích.
+      const transferIdx = transferSourceRef.current;
+      if (transferIdx !== null) {
+        if (transferIdx !== tube.index) {
+          const src = tubesRef.current.find((t) => t.index === transferIdx);
+          if (src) transferLiquid(src, tube);
+        }
+        onTransferEndRef.current?.();
+        return;
+      }
+
       onSelectTubeRef.current?.(tube.index);
       const reagent = selectedReagentRef.current;
-      if (reagent) pourInto(tube, reagent);
+      if (reagent) {
+        const drop = pourModeRef.current === "pipette" ? { amount: 0.06 } : undefined;
+        pourInto(tube, reagent, drop);
+      }
     };
+
+    // Right-click (or middle-click) on a tube → stir it.
+    const onContext = (e: MouseEvent) => {
+      e.preventDefault();
+      const fakePtr = e as unknown as PointerEvent;
+      setNdc(fakePtr);
+      const tube = pickTube();
+      if (tube && tube.level > 0.001) {
+        stirTube(tube);
+      }
+    };
+    canvas.addEventListener("contextmenu", onContext);
+
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       orbitRef.current.targetRadius = Math.max(
@@ -917,6 +1304,76 @@ export default function WetLabScene({
         }
       }
 
+      // splash droplets — accelerate with gravity, fade.
+      for (let i = splashesRef.current.length - 1; i >= 0; i--) {
+        const sp = splashesRef.current[i];
+        const arr = sp.geom.attributes.position.array as Float32Array;
+        const ageS = (now - sp.start) / 1000;
+        const isSwirl = sp.kind === "swirl";
+        for (let j = 0; j < sp.vel.length / 3; j++) {
+          if (isSwirl) {
+            // Swirl: tangent rotation around Y, light damping, no gravity.
+            const x = arr[j * 3];
+            const z = arr[j * 3 + 2];
+            const r = Math.sqrt(x * x + z * z);
+            // Bend velocity to keep particle on circular path.
+            const angle = Math.atan2(z, x);
+            const speed = 0.9 * Math.max(0, 1 - ageS / sp.life);
+            sp.vel[j * 3] = -Math.sin(angle) * speed;
+            sp.vel[j * 3 + 2] = Math.cos(angle) * speed;
+            sp.vel[j * 3 + 1] *= 0.985; // gentle damp on Y
+            // Spiral inward slightly.
+            const inward = 0.04 * dt;
+            arr[j * 3] = x * (1 - inward / Math.max(0.05, r));
+            arr[j * 3 + 2] = z * (1 - inward / Math.max(0.05, r));
+            arr[j * 3] += sp.vel[j * 3] * dt;
+            arr[j * 3 + 1] += sp.vel[j * 3 + 1] * dt;
+            arr[j * 3 + 2] += sp.vel[j * 3 + 2] * dt;
+          } else {
+            sp.vel[j * 3 + 1] -= 6 * dt; // gravity
+            arr[j * 3] += sp.vel[j * 3] * dt;
+            arr[j * 3 + 1] += sp.vel[j * 3 + 1] * dt;
+            arr[j * 3 + 2] += sp.vel[j * 3 + 2] * dt;
+          }
+        }
+        sp.geom.attributes.position.needsUpdate = true;
+        const baseOpacity = isSwirl ? 0.7 : 0.95;
+        sp.mat.opacity = Math.max(0, baseOpacity * (1 - ageS / sp.life));
+        if (ageS >= sp.life) {
+          sp.tube.group.remove(sp.points);
+          sp.geom.dispose();
+          sp.mat.dispose();
+          splashesRef.current.splice(i, 1);
+        }
+      }
+
+      // shockwaves — expand outward, fade.
+      for (let i = shockwavesRef.current.length - 1; i >= 0; i--) {
+        const sw = shockwavesRef.current[i];
+        const ageS = (now - sw.start) / 1000;
+        const k = ageS / sw.life;
+        const s = 1 + k * 4;
+        sw.mesh.scale.set(s, s, s);
+        sw.mat.opacity = Math.max(0, 0.85 * (1 - k));
+        if (k >= 1) {
+          sw.tube.group.remove(sw.mesh);
+          sw.geom.dispose();
+          sw.mat.dispose();
+          shockwavesRef.current.splice(i, 1);
+        }
+      }
+
+      // Camera shake decay
+      const shake = cameraShakeRef.current;
+      if (now < shake.until) {
+        const k = (shake.until - now) / 500;
+        const amp = shake.amount * Math.max(0, k);
+        camera.position.x += (Math.random() - 0.5) * amp;
+        camera.position.y += (Math.random() - 0.5) * amp;
+      } else if (shake.amount > 0) {
+        shake.amount = 0;
+      }
+
       for (const tube of tubesRef.current) {
         tube.level += (tube.targetLevel - tube.level) * Math.min(1, dt * 4);
 
@@ -941,6 +1398,27 @@ export default function WetLabScene({
           tube.meniscus.visible = false;
         }
         tube.ripple *= 0.93;
+
+        // Vortex visual khi đang khuấy.
+        if (tube.vortex) {
+          const stirring = now < tube.stirUntil;
+          const h = tube.level * (TUBE_HEIGHT - 0.2);
+          tube.vortex.position.y = -TUBE_HEIGHT / 2 + Math.max(0.05, h - 0.1);
+          tube.vortex.rotation.z += dt * (stirring ? 12 : 2);
+          const vmat = tube.vortex.material as THREE.MeshBasicMaterial;
+          const targetOpacity = stirring && tube.level > 0.001 ? 0.45 : 0;
+          vmat.opacity += (targetOpacity - vmat.opacity) * Math.min(1, dt * 6);
+          if (!stirring && vmat.opacity < 0.01) {
+            tube.group.remove(tube.vortex);
+            tube.vortex.geometry.dispose();
+            vmat.dispose();
+            tube.vortex = undefined;
+          }
+        }
+        // Khuấy tăng ripple liên tục để có cảm giác xoáy.
+        if (now < tube.stirUntil) {
+          tube.ripple = Math.max(tube.ripple, 0.6);
+        }
 
         tube.color.lerp(tube.targetColor, Math.min(1, dt * 3));
         tube.liquidMat.color.copy(tube.color);
@@ -1053,6 +1531,7 @@ export default function WetLabScene({
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("contextmenu", onContext);
       window.removeEventListener("resize", onResize);
       tubesRef.current.forEach((tube) => {
         tube.fizzSound?.stop();
@@ -1083,6 +1562,16 @@ export default function WetLabScene({
     emitTubes();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clearTubeSignal]);
+
+  // Khuấy ống đang chọn (button UI).
+  useEffect(() => {
+    if (stirSignal === 0) return;
+    const idx = activeTubeRef.current;
+    if (idx === null) return;
+    const tube = tubesRef.current.find((t) => t.index === idx);
+    if (!tube || tube.level <= 0.001) return;
+    stirTube(tube);
+  }, [stirSignal]);
 
   // Đồng bộ trạng thái đun nóng từ props.
   useEffect(() => {

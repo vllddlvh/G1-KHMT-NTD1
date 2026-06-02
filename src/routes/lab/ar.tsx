@@ -3,7 +3,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { z } from "zod";
 import { useState, useCallback, useEffect } from "react";
-import { Check, Monitor } from "lucide-react";
+import { Check, Monitor, History, ChevronDown, ChevronUp, X } from "lucide-react";
 import ARScene from "@/components/ARScene";
 import ControlPanel from "@/components/ControlPanel";
 import { useChemistryData } from "@/hooks/use-chemistry-data";
@@ -241,11 +241,22 @@ function LabARPage() {
       <div className="absolute inset-x-0 bottom-0 top-0 pointer-events-none z-10 flex flex-col p-4 md:p-6 justify-between">
         {/* Khuyến nghị dùng Mô phỏng 3D trên thiết bị di động (hiệu năng) */}
         {isMobile && !advisoryDismissed && (
-          <div className="pointer-events-auto absolute inset-x-4 top-4 z-20 rounded-2xl border border-amber-500/40 bg-card/90 backdrop-blur-xl p-4 shadow-xl">
-            <div className="text-sm font-bold text-foreground">📱 Mẹo cho thiết bị di động</div>
-            <p className="text-xs text-muted-foreground mt-1">
-              Chế độ AR cần nhiều tài nguyên. Trên điện thoại, chế độ Mô phỏng 3D thường mượt hơn.
-            </p>
+          <div className="pointer-events-auto absolute inset-x-4 top-16 z-20 rounded-2xl border border-amber-500/40 bg-card/90 backdrop-blur-xl p-4 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-foreground">📱 Mẹo cho thiết bị di động</div>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Trên điện thoại, chế độ Mô phỏng 3D thường mượt hơn.
+                </p>
+              </div>
+              <button
+                onClick={() => setAdvisoryDismissed(true)}
+                className="shrink-0 size-7 rounded-full grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted/40"
+                aria-label="Đóng gợi ý"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
             <div className="flex items-center gap-2 mt-3">
               <Link
                 to="/lab/sim"
@@ -267,45 +278,21 @@ function LabARPage() {
         {/* Reaction banner (Floating Top Center) */}
         {lastReaction && <ReactionBanner reaction={lastReaction} />}
 
-        {/* Lesson objectives panel (top-left) */}
+        {/* Lesson objectives panel (top-left, below HUD pill) */}
         {lesson && <LessonObjectives lesson={lesson} done={doneMissions} />}
 
-        {/* Chuyển sang chế độ mô phỏng 3D (không cần camera) */}
-        <Link
-          to="/lab/sim"
-          search={lessonParam ? { lesson: lessonParam } : {}}
-          className="pointer-events-auto absolute top-4 right-4 inline-flex items-center gap-2 rounded-full bg-card/80 backdrop-blur-xl border border-white/10 px-4 py-2 text-sm font-medium shadow-xl hover:border-primary/50 transition-colors"
-        >
-          <Monitor className="h-4 w-4" aria-hidden="true" />
-          Mô phỏng 3D
-        </Link>
-
-        {/* Reaction history log (top-right) */}
-        {history.length > 0 && (
-          <div className="pointer-events-auto absolute top-16 right-4 w-64 rounded-2xl border border-white/10 bg-card/70 backdrop-blur-xl p-3 shadow-xl hidden lg:block">
-            <div className="text-[10px] uppercase tracking-widest text-muted-foreground font-semibold mb-2 px-1">
-              Nhật ký phản ứng
-            </div>
-            <div className="space-y-1.5 max-h-[40vh] overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
-              {history.map((r, i) => {
-                const v = reactionVisual(r);
-                return (
-                  <div
-                    key={`${r.id}-${i}`}
-                    className={`rounded-xl border px-2.5 py-1.5 text-[11px] ${v.accentClass}`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span>{v.icon}</span>
-                      <span className="font-mono font-semibold text-foreground truncate">
-                        {r.equation}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
+        {/* Top-right utility cluster: history + switch to sim */}
+        <div className="pointer-events-auto absolute top-4 right-4 z-20 flex items-center gap-2">
+          {history.length > 0 && <HistoryPopover history={history} />}
+          <Link
+            to="/lab/sim"
+            search={lessonParam ? { lesson: lessonParam } : {}}
+            className="inline-flex items-center gap-2 rounded-full bg-card/80 backdrop-blur-xl border border-border/50 px-4 py-2 text-sm font-medium shadow-soft hover:border-primary/50 transition-colors"
+          >
+            <Monitor className="h-4 w-4" aria-hidden="true" />
+            <span className="hidden sm:inline">Mô phỏng 3D</span>
+          </Link>
+        </div>
 
         {/* Main Control Panel (takes remaining space and pointer-events-auto internally) */}
         <div className="flex-1 mt-4 relative">
@@ -380,45 +367,141 @@ function LessonObjectives({ lesson, done }: { lesson: Lesson; done: Set<string> 
   const total = lesson.practice.missions.length;
   const completed = lesson.practice.missions.filter((m) => done.has(m.id)).length;
   const allDone = total > 0 && completed === total;
+  const percent = total === 0 ? 0 : Math.round((completed / total) * 100);
+  const [open, setOpen] = useState(true);
+
   return (
-    <div className="pointer-events-auto absolute top-4 left-4 w-72 rounded-2xl border border-white/10 bg-card/70 backdrop-blur-xl p-3.5 shadow-xl hidden md:block">
-      <div className="flex items-center justify-between mb-2">
-        <div className="text-[10px] uppercase tracking-widest text-primary font-bold">
-          Bài {lesson.order}: {lesson.title}
-        </div>
-        <span className="text-[10px] font-mono text-muted-foreground">
-          {completed}/{total}
-        </span>
-      </div>
-      <div className="space-y-1.5">
-        {lesson.practice.missions.map((m) => {
-          const ok = done.has(m.id);
-          return (
-            <div key={m.id} className="flex items-start gap-2 text-[11px]">
-              <span
-                className={`mt-0.5 size-4 shrink-0 rounded-full border flex items-center justify-center ${
-                  ok
-                    ? "bg-primary border-primary text-primary-foreground"
-                    : "border-muted-foreground/40"
-                }`}
-              >
-                {ok && <Check className="size-3" />}
-              </span>
-              <span className={ok ? "text-muted-foreground line-through" : "text-foreground"}>
-                {m.description}
-              </span>
+    <div className="pointer-events-auto absolute top-14 left-3 md:top-16 md:left-4 z-20 max-w-[260px] sm:max-w-[300px]">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        className="w-full text-left rounded-2xl border border-border/50 bg-card/85 backdrop-blur-xl p-3 shadow-soft hover:bg-card transition-colors"
+      >
+        <div className="flex items-center gap-2.5">
+          <div className="size-9 shrink-0 rounded-xl bg-primary/15 text-primary grid place-items-center text-sm font-bold">
+            {lesson.order}
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="text-[10px] uppercase tracking-widest text-primary font-bold">
+              Bài học
             </div>
-          );
-        })}
-      </div>
-      {allDone && (
-        <Link
-          to="/learn/lesson"
-          search={{ lessonId: lesson.id }}
-          className="mt-3 flex items-center justify-center gap-1.5 rounded-full bg-gradient-primary text-primary-foreground text-xs font-bold py-2 shadow-glow"
-        >
-          🎉 Hoàn thành — quay lại bài học
-        </Link>
+            <div className="text-xs font-bold truncate">{lesson.title}</div>
+          </div>
+          {open ? (
+            <ChevronUp className="size-4 text-muted-foreground shrink-0" />
+          ) : (
+            <ChevronDown className="size-4 text-muted-foreground shrink-0" />
+          )}
+        </div>
+
+        <div className="mt-3 flex items-center gap-2">
+          <div className="flex-1 h-1.5 rounded-full bg-muted/60 overflow-hidden">
+            <div
+              className="h-full bg-gradient-primary transition-all duration-500"
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+          <span className="text-[10px] font-mono font-bold text-muted-foreground tabular-nums shrink-0">
+            {completed}/{total}
+          </span>
+        </div>
+      </button>
+
+      {open && total > 0 && (
+        <div className="mt-2 rounded-2xl border border-border/50 bg-card/85 backdrop-blur-xl p-3 shadow-soft space-y-1.5 max-h-[40vh] overflow-y-auto">
+          {lesson.practice.missions.map((m) => {
+            const ok = done.has(m.id);
+            return (
+              <div key={m.id} className="flex items-start gap-2 text-[11px]">
+                <span
+                  className={`mt-0.5 size-4 shrink-0 rounded-full border flex items-center justify-center ${
+                    ok
+                      ? "bg-primary border-primary text-primary-foreground"
+                      : "border-muted-foreground/40"
+                  }`}
+                >
+                  {ok && <Check className="size-3" />}
+                </span>
+                <span className={ok ? "text-muted-foreground line-through" : "text-foreground"}>
+                  {m.description}
+                </span>
+              </div>
+            );
+          })}
+          {allDone && (
+            <Link
+              to="/learn/lesson"
+              search={{ lessonId: lesson.id }}
+              className="mt-2 flex items-center justify-center gap-1.5 rounded-full bg-gradient-primary text-primary-foreground text-xs font-bold py-2 shadow-glow"
+            >
+              🎉 Quay lại bài học
+            </Link>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Reaction history popover ──────────────────────────────────────────────
+
+function HistoryPopover({ history }: { history: Reaction[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex items-center gap-1.5 rounded-full bg-card/80 backdrop-blur-xl border border-border/50 px-3 py-2 text-sm font-medium shadow-soft hover:border-primary/50 transition-colors"
+        aria-expanded={open}
+        aria-label="Nhật ký phản ứng"
+      >
+        <History className="h-4 w-4" aria-hidden="true" />
+        <span className="font-mono text-xs font-bold">{history.length}</span>
+      </button>
+      {open && (
+        <>
+          <button
+            onClick={() => setOpen(false)}
+            className="fixed inset-0 z-10 cursor-default"
+            aria-hidden="true"
+          />
+          <div className="absolute right-0 top-full mt-2 w-72 rounded-2xl border border-border/50 bg-card/95 backdrop-blur-xl p-3 shadow-xl z-20">
+            <div className="flex items-center justify-between mb-2 px-1">
+              <div className="text-[10px] uppercase tracking-widest text-muted-foreground font-bold">
+                Nhật ký phản ứng
+              </div>
+              <button
+                onClick={() => setOpen(false)}
+                className="size-6 rounded-full grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted/40"
+                aria-label="Đóng"
+              >
+                <X className="size-3" />
+              </button>
+            </div>
+            <div className="space-y-1.5 max-h-[50vh] overflow-y-auto">
+              {history.map((r, i) => {
+                const v = reactionVisual(r);
+                return (
+                  <div
+                    key={`${r.id}-${i}`}
+                    className={`rounded-xl border px-2.5 py-1.5 text-[11px] ${v.accentClass}`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span>{v.icon}</span>
+                      <span className="font-mono font-semibold text-foreground truncate">
+                        {r.equation}
+                      </span>
+                    </div>
+                    {r.energy_kj != null && (
+                      <div className="text-[10px] text-muted-foreground mt-0.5 font-mono">
+                        ΔH ≈ {r.energy_kj} kJ/mol
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
       )}
     </div>
   );

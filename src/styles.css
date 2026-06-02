@@ -519,4 +519,18 @@
   .animate-reaction-flash {
     animation: reaction-flash 0.65s ease-out forwards;
   }
+
+  @keyframes bounce-x {
+    0%,
+    100% {
+      transform: translateX(0);
+    }
+    50% {
+      transform: translateX(-12px);
+    }
+  }
+
+  .animate-bounce-x {
+    animation: bounce-x 1.4s ease-in-out infinite;
+  }
 }

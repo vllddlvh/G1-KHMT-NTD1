@@ -22,6 +22,14 @@ import {
   CheckCircle2,
   Thermometer,
   Droplets,
+  Tornado,
+  Keyboard,
+  Mic,
+  MicOff,
+  Pipette,
+  ArrowRightLeft,
+  Eye,
+  ListChecks,
 } from "lucide-react";
 import WetLabScene, { type TubeView } from "@/components/WetLabScene";
 import {
@@ -38,7 +46,7 @@ import {
   challengeReactionId,
   getChallengeById,
 } from "@/lib/lab-challenges";
-import { setAudioEnabled } from "@/lib/lab-audio";
+import { setAudioEnabled, setVoiceEnabled, speak, isVoiceEnabled } from "@/lib/lab-audio";
 import { recordWetReaction, completeChallenge } from "@/lib/content-store";
 import { useContentStore } from "@/hooks/use-content-store";
 import { appStore } from "@/store/app-store";
@@ -115,8 +123,23 @@ function WetLabPage() {
   const [lastReaction, setLastReaction] = useState<LabReaction | null>(null);
   const [showTutorial, setShowTutorial] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
+  const [voiceOn, setVoiceOn] = useState(false);
   // Thử thách đang theo đuổi (mở từ tab Học tập hoặc người dùng chọn).
   const [activeChallengeId, setActiveChallengeId] = useState<string | null>(challengeParam ?? null);
+  // Toast-style overlay for the most recent reaction (richer than sonner).
+  const [reactionToast, setReactionToast] = useState<LabReaction | null>(null);
+  // Bộ lọc kệ hoá chất (chuỗi tìm kiếm).
+  const [reagentQuery, setReagentQuery] = useState("");
+  // Theo dõi vị trí chuột cho chip "Đang cầm" bay theo cursor.
+  const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
+  // Tín hiệu khuấy ống đang chọn.
+  const [stirSignal, setStirSignal] = useState(0);
+  // Hiển thị overlay phím tắt.
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  // Chế độ rót: "pour" = cả lọ; "pipette" = nhỏ giọt.
+  const [pourMode, setPourMode] = useState<"pour" | "pipette">("pour");
+  // Chuyển dung dịch giữa ống — index của ống nguồn (null = không trong mode này).
+  const [transferSource, setTransferSource] = useState<number | null>(null);
 
   const completedChallenges = state.wetChallengesCompleted;
 
@@ -147,12 +170,16 @@ function WetLabPage() {
   const handleReaction = useCallback(
     (tube: number, reaction: LabReaction) => {
       setLastReaction(reaction);
+      setReactionToast(reaction);
       setLog((prev) =>
         [{ id: `${reaction.id}-${Date.now()}`, tube, reaction }, ...prev].slice(0, 12),
       );
       // Ghi nhận vào Content_Store: cộng phản ứng + streak + thành tích + đã khám phá.
       recordWetReaction(reaction.id);
-      toast.success("🧪 Phản ứng xảy ra!", { description: reaction.observation });
+      // Voice over hiện tượng nếu user đã bật.
+      if (isVoiceEnabled()) {
+        speak(reaction.observation);
+      }
 
       // Kiểm tra hoàn thành thử thách (bất kỳ thử thách nào khớp phản ứng này).
       for (const c of LAB_CHALLENGES) {
@@ -164,6 +191,71 @@ function WetLabPage() {
     },
     [completedChallenges],
   );
+
+  // Auto-dismiss reaction toast after a few seconds.
+  useEffect(() => {
+    if (!reactionToast) return;
+    const id = setTimeout(() => setReactionToast(null), 5500);
+    return () => clearTimeout(id);
+  }, [reactionToast]);
+
+  // Track cursor position for the floating "Đang cầm" chip while a reagent is selected.
+  useEffect(() => {
+    if (!selectedReagent) {
+      setCursorPos(null);
+      return;
+    }
+    const onMove = (e: PointerEvent) => {
+      setCursorPos({ x: e.clientX, y: e.clientY });
+    };
+    const onLeave = () => setCursorPos(null);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerleave", onLeave);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerleave", onLeave);
+    };
+  }, [selectedReagent]);
+
+  // Phím tắt: S = khuấy, H = đun, R = đổ, Esc = bỏ chọn, ? = mở overlay phím tắt.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      )
+        return;
+      if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
+        setShowShortcuts((v) => !v);
+        return;
+      }
+      if (e.key === "Escape") {
+        setSelectedReagent(null);
+        setShowShortcuts(false);
+        return;
+      }
+      if (activeTube === null) return;
+      if (e.key === "s" || e.key === "S") {
+        setStirSignal((s) => s + 1);
+      } else if (e.key === "h" || e.key === "H") {
+        setHeatedTube((cur) => (cur === activeTube ? null : activeTube));
+      } else if (e.key === "r" || e.key === "R") {
+        setClearTubeSignal((s) => s + 1);
+      } else if (e.key === "p" || e.key === "P") {
+        setPourMode((m) => (m === "pour" ? "pipette" : "pour"));
+      } else if (e.key === "t" || e.key === "T") {
+        // T = transfer: chỉ kích hoạt nếu ống đang chọn có chất.
+        const tube = tubes.find((x) => x.index === activeTube);
+        if (tube && tube.contents.length > 0) {
+          setTransferSource(activeTube);
+          toast(`🧪 Chọn ống đích để chuyển từ ống ${activeTube + 1}`, { duration: 2200 });
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeTube, tubes]);
 
   const reset = () => {
     setResetSignal((s) => s + 1);
@@ -233,6 +325,10 @@ function WetLabPage() {
           onTubesChange={setTubes}
           resetSignal={resetSignal}
           clearTubeSignal={clearTubeSignal}
+          stirSignal={stirSignal}
+          pourMode={pourMode}
+          transferSource={transferSource}
+          onTransferEnd={() => setTransferSource(null)}
         />
       </div>
 
@@ -256,6 +352,23 @@ function WetLabPage() {
             aria-label={soundOn ? "Tắt âm thanh" : "Bật âm thanh"}
           >
             {soundOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+          </Button>
+          <Button
+            onClick={() => {
+              const next = !voiceOn;
+              setVoiceOn(next);
+              setVoiceEnabled(next);
+              if (!next && typeof window !== "undefined") {
+                window.speechSynthesis?.cancel();
+              }
+            }}
+            variant="secondary"
+            size="icon"
+            className={`rounded-full bg-card/70 backdrop-blur-xl border ${voiceOn ? "border-primary/60 text-primary" : "border-white/10"}`}
+            title={voiceOn ? "Tắt giọng đọc" : "Bật giọng đọc tiếng Việt cho phản ứng"}
+            aria-label={voiceOn ? "Tắt giọng đọc" : "Bật giọng đọc"}
+          >
+            {voiceOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
           </Button>
           <Button
             onClick={() => setShowTutorial(true)}
@@ -298,11 +411,26 @@ function WetLabPage() {
             </SheetContent>
           </Sheet>
           <Button
+            onClick={() => {
+              if (activeTube === null) {
+                toast.info("Hãy chọn một ống nghiệm để khuấy.");
+                return;
+              }
+              setStirSignal((s) => s + 1);
+            }}
+            variant="secondary"
+            size="sm"
+            className="rounded-full bg-card/70 backdrop-blur-xl border border-white/10"
+            title="Khuấy ống đang chọn (S)"
+          >
+            <Tornado className="h-4 w-4 mr-1.5" /> <span className="hidden sm:inline">Khuấy</span>
+          </Button>
+          <Button
             onClick={clearActiveTube}
             variant="secondary"
             size="sm"
             className="rounded-full bg-card/70 backdrop-blur-xl border border-white/10"
-            title="Đổ bỏ ống đang chọn"
+            title="Đổ bỏ ống đang chọn (R)"
           >
             <Trash2 className="h-4 w-4 mr-1.5" /> <span className="hidden sm:inline">Đổ ống</span>
           </Button>
@@ -314,6 +442,15 @@ function WetLabPage() {
           >
             <RotateCcw className="h-4 w-4 mr-1.5" />{" "}
             <span className="hidden sm:inline">Rửa tất cả</span>
+          </Button>
+          <Button
+            onClick={() => setShowShortcuts(true)}
+            variant="ghost"
+            size="icon"
+            className="rounded-full bg-card/70 backdrop-blur-xl border border-white/10"
+            title="Phím tắt (?)"
+          >
+            <Keyboard className="h-4 w-4" />
           </Button>
           <Button
             asChild
@@ -349,6 +486,11 @@ function WetLabPage() {
                     <CheckCircle2 className="h-3 w-3" /> Hoàn thành
                   </span>
                 )}
+                {activeChallenge.requiresHeat && !activeChallengeDone && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-orange-300">
+                    <Flame className="h-3 w-3" /> Cần đun
+                  </span>
+                )}
               </div>
               <div className="text-sm font-bold text-foreground truncate">
                 {activeChallenge.title}
@@ -356,6 +498,38 @@ function WetLabPage() {
               <div className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
                 {activeChallengeDone ? activeChallenge.goal : `💡 ${activeChallenge.hint}`}
               </div>
+              {/* Reagent checklist (mini progress) — bấm để chọn nhanh chất kế tiếp */}
+              {!activeChallengeDone && (
+                <div className="mt-2 flex items-center gap-1.5 flex-wrap">
+                  {activeChallenge.reactants.map((rid) => {
+                    const r = getReagent(rid);
+                    if (!r) return null;
+                    const inAnyTube = tubes.some((t) => t.contents.includes(rid));
+                    const isSelected = selectedReagent === rid;
+                    return (
+                      <button
+                        key={rid}
+                        onClick={() => handleSelectReagent(isSelected ? null : rid)}
+                        className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-mono font-bold transition-all hover:scale-105 ${
+                          inAnyTube
+                            ? "border-emerald-400/40 bg-emerald-500/10 text-emerald-300"
+                            : isSelected
+                              ? "border-primary bg-primary/20 text-primary shadow-glow"
+                              : "border-primary/30 bg-primary/5 text-foreground hover:border-primary/60 animate-pulse"
+                        }`}
+                        title={inAnyTube ? `Đã có ${r.name}` : `Chọn ${r.name}`}
+                      >
+                        <span
+                          className="size-2 rounded-full shrink-0"
+                          style={{ background: r.color }}
+                        />
+                        {r.formula}
+                        {inAnyTube && <CheckCircle2 className="size-2.5" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
             <button
               onClick={() => setActiveChallengeId(null)}
@@ -383,6 +557,8 @@ function WetLabPage() {
             grouped={grouped}
             selectedReagent={selectedReagent}
             onSelect={handleSelectReagent}
+            query={reagentQuery}
+            onQueryChange={setReagentQuery}
           />
         </div>
       </aside>
@@ -407,6 +583,8 @@ function WetLabPage() {
                 grouped={grouped}
                 selectedReagent={selectedReagent}
                 onSelect={handleSelectReagent}
+                query={reagentQuery}
+                onQueryChange={setReagentQuery}
               />
             </div>
           </SheetContent>
@@ -421,41 +599,39 @@ function WetLabPage() {
               <BookOpen className="h-4 w-4 mr-1.5" /> Quan sát
             </Button>
           </SheetTrigger>
-          <SheetContent side="right" className="w-[320px] p-0 flex flex-col">
+          <SheetContent side="right" className="w-[340px] p-0 flex flex-col">
             <SheetHeader className="px-4 pt-4 pb-2">
               <SheetTitle className="text-sm">Quan sát & giải thích</SheetTitle>
             </SheetHeader>
-            <div className="flex-1 overflow-y-auto p-4">
-              <ObservationPanel lastReaction={lastReaction} log={log} />
+            <div className="flex-1 overflow-hidden">
+              <ObservationTabs lastReaction={lastReaction} log={log} />
             </div>
           </SheetContent>
         </Sheet>
       </div>
 
-      {/* "Đang cầm" chip (floating, follows selection) — desktop */}
-      {selectedReagentObj && (
-        <div className="hidden md:block absolute left-72 top-24 z-20 pointer-events-none">
-          <div className="rounded-2xl bg-primary/15 border border-primary/40 backdrop-blur-xl p-3 shadow-glow w-56 animate-in fade-in slide-in-from-left-2">
-            <div className="flex items-center gap-2">
-              <span
-                className="h-9 w-9 rounded-lg border border-white/20 shadow-inner shrink-0"
-                style={{ background: selectedReagentObj.color }}
-              />
-              <div className="min-w-0">
-                <div className="text-[9px] uppercase tracking-wider text-primary font-bold">
-                  Đang cầm
-                </div>
-                <div className="text-sm font-bold truncate">{selectedReagentObj.name}</div>
-                <div className="text-[10px] font-mono text-muted-foreground">
-                  {selectedReagentObj.formula}
-                </div>
+      {/* Floating "Đang cầm" reagent chip — follows cursor for clearer feedback. */}
+      {selectedReagentObj && cursorPos && (
+        <div
+          className="fixed z-30 pointer-events-none"
+          style={{
+            left: cursorPos.x + 18,
+            top: cursorPos.y + 18,
+          }}
+        >
+          <div className="rounded-2xl bg-primary/15 border border-primary/40 backdrop-blur-xl p-2.5 shadow-glow flex items-center gap-2 animate-in fade-in zoom-in-95">
+            <span
+              className="h-7 w-7 rounded-lg border border-white/20 shadow-inner shrink-0"
+              style={{ background: selectedReagentObj.color }}
+            />
+            <div className="min-w-0">
+              <div className="text-[9px] uppercase tracking-wider text-primary font-bold">
+                Đang cầm
               </div>
-            </div>
-            <div className="text-[10px] text-muted-foreground mt-1.5 leading-snug">
-              {selectedReagentObj.description}
-            </div>
-            <div className="text-[10px] text-primary mt-1.5 flex items-center gap-1 font-medium">
-              <MousePointerClick className="h-3 w-3" /> Bấm vào ống nghiệm để rót
+              <div className="text-xs font-bold leading-tight">{selectedReagentObj.name}</div>
+              <div className="text-[10px] font-mono text-muted-foreground">
+                {selectedReagentObj.formula}
+              </div>
             </div>
           </div>
         </div>
@@ -469,6 +645,70 @@ function WetLabPage() {
           lastReaction={lastReaction}
         />
       )}
+
+      {/* Mode toolbar (bottom-left) — pour vs pipette + transfer mode */}
+      <div className="absolute bottom-4 left-4 z-20 pointer-events-auto md:left-72 lg:left-72">
+        <div className="flex items-center gap-1 rounded-full bg-card/85 backdrop-blur-xl border border-white/10 p-1 shadow-xl">
+          <button
+            onClick={() => setPourMode("pour")}
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition-all ${
+              pourMode === "pour"
+                ? "bg-primary text-primary-foreground shadow-glow"
+                : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
+            }`}
+            title="Rót cả lọ — tăng 0.3 mỗi lần"
+          >
+            <FlaskRound className="h-3.5 w-3.5" /> Rót lọ
+          </button>
+          <button
+            onClick={() => setPourMode("pipette")}
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition-all ${
+              pourMode === "pipette"
+                ? "bg-primary text-primary-foreground shadow-glow"
+                : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
+            }`}
+            title="Pipette — nhỏ giọt nhỏ (~5%) cho điều chỉnh tinh"
+          >
+            <Pipette className="h-3.5 w-3.5" /> Pipette
+          </button>
+          <span className="w-px h-5 bg-white/10 mx-0.5" aria-hidden="true" />
+          <button
+            onClick={() => {
+              if (activeTube === null) {
+                toast.info("Chọn ống nguồn (đã có chất) trước khi chuyển.");
+                return;
+              }
+              const t = tubes.find((x) => x.index === activeTube);
+              if (!t || t.contents.length === 0) {
+                toast.info("Ống đang chọn không có chất để chuyển.");
+                return;
+              }
+              setTransferSource(activeTube);
+              toast(`🧪 Chọn ống đích để chuyển từ ống ${activeTube + 1}`, {
+                duration: 2200,
+              });
+            }}
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition-all ${
+              transferSource !== null
+                ? "bg-amber-400/20 text-amber-300 border border-amber-400/40 animate-pulse"
+                : "text-muted-foreground hover:text-foreground hover:bg-muted/40"
+            }`}
+            title="Chuyển dung dịch sang ống khác"
+          >
+            <ArrowRightLeft className="h-3.5 w-3.5" />
+            {transferSource !== null ? `Đang chuyển ống ${transferSource + 1}` : "Chuyển"}
+          </button>
+          {transferSource !== null && (
+            <button
+              onClick={() => setTransferSource(null)}
+              className="size-7 rounded-full grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted/40"
+              aria-label="Huỷ chuyển"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
 
       {/* Tubes status + heat controls (bottom center) */}
       <div className="absolute bottom-4 left-1/2 -translate-x-1/2 pointer-events-auto max-w-[calc(100vw-1.5rem)]">
@@ -513,24 +753,42 @@ function WetLabPage() {
         </div>
       </div>
 
-      {/* Observation panel (right) — desktop */}
-      <aside className="hidden md:flex absolute right-4 top-20 bottom-4 w-72 rounded-2xl bg-card/70 backdrop-blur-xl border border-white/10 shadow-2xl p-4 flex-col pointer-events-auto">
-        <div className="text-[10px] uppercase tracking-widest text-primary font-bold mb-3 flex items-center gap-1.5">
-          <BookOpen className="h-3 w-3" /> Quan sát & giải thích
-        </div>
-        <ObservationPanel lastReaction={lastReaction} log={log} />
+      {/* Observation panel (right) — desktop, with tabs */}
+      <aside className="hidden md:flex absolute right-4 top-20 bottom-4 w-80 rounded-2xl bg-card/70 backdrop-blur-xl border border-white/10 shadow-2xl flex-col pointer-events-auto overflow-hidden">
+        <ObservationTabs lastReaction={lastReaction} log={log} />
       </aside>
+
+      {/* Reaction popup card (rich, replaces sonner toast for the main hit) */}
+      {reactionToast && (
+        <ReactionPopup reaction={reactionToast} onClose={() => setReactionToast(null)} />
+      )}
 
       {/* Empty-state hint */}
       {!showTutorial && tubes.every((t) => t.contents.length === 0) && log.length === 0 && (
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none text-center opacity-60">
-          <FlaskConical className="h-10 w-10 mx-auto text-primary mb-2 animate-float-slow" />
-          <div className="text-sm font-medium">Chọn hoá chất rồi bấm vào ống nghiệm</div>
-        </div>
+        <>
+          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none text-center opacity-80">
+            <FlaskConical className="h-12 w-12 mx-auto text-primary mb-3 animate-float-slow drop-shadow-[0_0_18px_rgba(45,212,191,0.4)]" />
+            <div className="text-sm font-bold">Hãy bắt đầu thí nghiệm</div>
+            <div className="text-xs text-muted-foreground mt-1">
+              {selectedReagent
+                ? "Bấm vào ống nghiệm bên dưới để rót →"
+                : "Chọn hoá chất ở kệ ← rồi rót vào ống nghiệm"}
+            </div>
+          </div>
+          {/* Arrow chỉ vào kệ hoá chất bên trái khi chưa chọn chất nào. */}
+          {!selectedReagent && (
+            <div className="hidden md:block absolute top-1/2 left-72 -translate-y-1/2 pointer-events-none text-primary/70 text-3xl animate-bounce-x">
+              ←
+            </div>
+          )}
+        </>
       )}
 
       {/* Tutorial overlay */}
       {showTutorial && <TutorialOverlay onClose={closeTutorial} />}
+
+      {/* Shortcuts overlay */}
+      {showShortcuts && <ShortcutsOverlay onClose={() => setShowShortcuts(false)} />}
     </div>
   );
 }
@@ -543,14 +801,57 @@ function ReagentShelf({
   grouped,
   selectedReagent,
   onSelect,
+  query,
+  onQueryChange,
 }: {
   grouped: ReagentGroup[];
   selectedReagent: string | null;
   onSelect: (id: string | null) => void;
+  query: string;
+  onQueryChange: (q: string) => void;
 }) {
+  const norm = query.trim().toLowerCase();
+  const filtered = norm
+    ? grouped
+        .map((g) => ({
+          ...g,
+          items: g.items.filter(
+            (r) =>
+              r.name.toLowerCase().includes(norm) ||
+              r.formula.toLowerCase().includes(norm) ||
+              r.description.toLowerCase().includes(norm),
+          ),
+        }))
+        .filter((g) => g.items.length > 0)
+    : grouped;
+  const totalMatches = filtered.reduce((s, g) => s + g.items.length, 0);
+
   return (
     <>
-      {grouped.map((group) => (
+      <div className="relative">
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => onQueryChange(e.target.value)}
+          placeholder="Tìm hoá chất..."
+          className="w-full rounded-xl bg-background/50 border border-white/10 px-3 py-2 text-xs placeholder:text-muted-foreground/60 focus:outline-none focus:border-primary/50 transition-colors"
+        />
+        {query && (
+          <button
+            onClick={() => onQueryChange("")}
+            className="absolute right-2 top-1/2 -translate-y-1/2 size-5 rounded-full grid place-items-center text-muted-foreground hover:text-foreground"
+            aria-label="Xoá tìm kiếm"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+      {norm && totalMatches === 0 && (
+        <div className="text-[11px] text-muted-foreground italic text-center py-4">
+          Không tìm thấy hoá chất khớp.
+        </div>
+      )}
+      {filtered.map((group) => (
         <div key={group.cat}>
           <div className="text-[9px] uppercase tracking-wider text-muted-foreground/70 font-bold mb-1.5 px-1">
             {CATEGORY_LABEL[group.cat]}
@@ -587,6 +888,136 @@ function ReagentShelf({
         </div>
       ))}
     </>
+  );
+}
+
+function ObservationTabs({
+  lastReaction,
+  log,
+}: {
+  lastReaction: LabReaction | null;
+  log: LogEntry[];
+}) {
+  const [tab, setTab] = useState<"observe" | "log">("observe");
+  return (
+    <div className="flex flex-col h-full">
+      {/* Tab header */}
+      <div className="flex items-center gap-1 p-1 m-3 rounded-2xl bg-background/40 border border-white/10">
+        <button
+          onClick={() => setTab("observe")}
+          className={`flex-1 flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition-all ${
+            tab === "observe"
+              ? "bg-primary text-primary-foreground shadow-glow"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Eye className="h-3.5 w-3.5" /> Quan sát
+        </button>
+        <button
+          onClick={() => setTab("log")}
+          className={`flex-1 flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition-all ${
+            tab === "log"
+              ? "bg-primary text-primary-foreground shadow-glow"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <ListChecks className="h-3.5 w-3.5" /> Nhật ký
+          {log.length > 0 && (
+            <span className="ml-1 inline-flex items-center justify-center rounded-full bg-primary/20 text-primary text-[10px] font-mono font-bold min-w-[18px] h-[18px] px-1">
+              {log.length}
+            </span>
+          )}
+        </button>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-hidden px-4 pb-4">
+        {tab === "observe" ? (
+          <div className="h-full overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+            {lastReaction ? (
+              <div className="rounded-xl bg-background/50 border border-white/10 p-3">
+                <div className="font-mono text-sm font-bold text-primary break-words">
+                  {lastReaction.equation}
+                </div>
+                <div className="mt-2 text-xs leading-relaxed">
+                  <span className="text-primary font-semibold">Hiện tượng: </span>
+                  {lastReaction.observation}
+                </div>
+                <div className="mt-1.5 text-[11px] text-muted-foreground leading-relaxed">
+                  <span className="font-semibold text-foreground">Giải thích: </span>
+                  {lastReaction.explanation}
+                </div>
+                {/* Effect preview */}
+                <div className="mt-3 pt-3 border-t border-white/10 flex items-center gap-1.5 flex-wrap">
+                  {lastReaction.effect.precipitate && <Badge text="Kết tủa" emoji="🟦" />}
+                  {lastReaction.effect.gas && <Badge text="Sủi khí" emoji="🫧" />}
+                  {lastReaction.effect.smoke && <Badge text="Khói" emoji="💨" />}
+                  {lastReaction.effect.temperature === "hot" && (
+                    <Badge text="Toả nhiệt" emoji="🔥" />
+                  )}
+                  {lastReaction.effect.temperature === "cold" && (
+                    <Badge text="Thu nhiệt" emoji="❄️" />
+                  )}
+                  {lastReaction.effect.colorChange && <Badge text="Đổi màu" emoji="🎨" />}
+                  {lastReaction.effect.glow && <Badge text="Phát sáng" emoji="✨" />}
+                </div>
+                <button
+                  onClick={() => speak(`${lastReaction.observation} ${lastReaction.explanation}`)}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-primary/15 hover:bg-primary/25 border border-primary/30 px-3 py-1 text-[11px] font-bold text-primary transition-colors"
+                >
+                  <Mic className="h-3 w-3" /> Đọc lại bằng giọng nói
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-white/10 p-6 text-center text-xs text-muted-foreground">
+                <Sparkles className="h-6 w-6 mx-auto text-primary/40 mb-2" />
+                Chọn một hoá chất ở kệ trái, rồi bấm vào ống nghiệm để rót và quan sát phản ứng.
+              </div>
+            )}
+
+            <div className="mt-4 pt-3 border-t border-white/10 text-[10px] text-muted-foreground leading-relaxed">
+              💡 <strong>Mẹo:</strong> HCl + đá vôi (CaCO₃) → sủi bọt; CuSO₄ + NaOH → kết tủa xanh;
+              Pb(NO₃)₂ + KI → "mưa vàng"; iốt + hồ tinh bột → xanh tím.
+            </div>
+          </div>
+        ) : (
+          <div className="h-full overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] space-y-1.5">
+            {log.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-white/10 p-6 text-center text-xs text-muted-foreground">
+                <ListChecks className="h-6 w-6 mx-auto text-muted-foreground/40 mb-2" />
+                Chưa có phản ứng nào trong phiên này.
+              </div>
+            ) : (
+              log.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="rounded-xl bg-background/40 border border-white/5 px-3 py-2"
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-bold">
+                      Ống {entry.tube + 1}
+                    </span>
+                    <button
+                      onClick={() => speak(entry.reaction.observation)}
+                      className="size-5 rounded-full grid place-items-center text-muted-foreground hover:text-primary"
+                      aria-label="Đọc lại"
+                      title="Đọc lại hiện tượng"
+                    >
+                      <Mic className="h-3 w-3" />
+                    </button>
+                  </div>
+                  <div className="text-[12px] font-mono font-bold text-foreground break-words">
+                    {entry.reaction.equation}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground mt-0.5">
+                    {entry.reaction.observation}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -649,6 +1080,99 @@ function ObservationPanel({
         vàng"; iốt + hồ tinh bột → xanh tím.
       </div>
     </>
+  );
+}
+
+// ── Reaction popup card ─────────────────────────────────────────────────────
+// Bigger, more informative than a sonner toast — shows the equation, observation
+// and explanation inline with the reaction's signature visual cues.
+
+function ReactionPopup({ reaction, onClose }: { reaction: LabReaction; onClose: () => void }) {
+  const eff = reaction.effect;
+  const intensity = eff.intensity ?? "gentle";
+  // Pick a visual accent based on the dominant effect.
+  const accent = eff.precipitate
+    ? "border-blue-400/50 bg-blue-500/10"
+    : eff.gas
+      ? "border-cyan-400/50 bg-cyan-500/10"
+      : eff.temperature === "hot"
+        ? "border-orange-400/50 bg-orange-500/10"
+        : eff.temperature === "cold"
+          ? "border-sky-400/50 bg-sky-500/10"
+          : eff.colorChange
+            ? "border-violet-400/50 bg-violet-500/10"
+            : "border-primary/40 bg-card/85";
+
+  const intensityLabel: Record<string, { text: string; cls: string }> = {
+    gentle: { text: "Nhẹ", cls: "text-muted-foreground" },
+    vigorous: { text: "Mạnh", cls: "text-orange-300" },
+    violent: { text: "Dữ dội", cls: "text-rose-400" },
+  };
+  const il = intensityLabel[intensity] ?? intensityLabel.gentle;
+
+  return (
+    <div className="absolute top-32 left-1/2 -translate-x-1/2 z-30 pointer-events-auto w-[min(94vw,28rem)] animate-in fade-in slide-in-from-top-3 duration-300">
+      <div className={`rounded-2xl border backdrop-blur-xl p-4 shadow-2xl ${accent}`}>
+        <div className="flex items-start justify-between gap-3 mb-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xl shrink-0">🧪</span>
+            <div className="min-w-0">
+              <div className="text-[10px] uppercase tracking-widest font-bold text-primary">
+                Phản ứng xảy ra
+              </div>
+              <div className="font-mono text-sm font-bold text-foreground break-words">
+                {reaction.equation}
+              </div>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="size-7 shrink-0 rounded-full grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted/40"
+            aria-label="Đóng"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <p className="text-xs text-foreground leading-relaxed">
+          <span className="font-bold">Hiện tượng: </span>
+          {reaction.observation}
+        </p>
+        <p className="text-[11px] text-muted-foreground mt-1.5 leading-relaxed">
+          <span className="font-bold">Vì sao: </span>
+          {reaction.explanation}
+        </p>
+
+        {/* Effect badges */}
+        <div className="flex items-center gap-1.5 mt-3 flex-wrap">
+          {eff.precipitate && <Badge text="Kết tủa" emoji="🟦" />}
+          {eff.gas && <Badge text="Sủi khí" emoji="🫧" />}
+          {eff.smoke && <Badge text="Khói" emoji="💨" />}
+          {eff.temperature === "hot" && <Badge text="Toả nhiệt" emoji="🔥" />}
+          {eff.temperature === "cold" && <Badge text="Thu nhiệt" emoji="❄️" />}
+          {eff.colorChange && <Badge text="Đổi màu" emoji="🎨" />}
+          {eff.glow && <Badge text="Phát sáng" emoji="✨" />}
+          <button
+            onClick={() => speak(`${reaction.observation} ${reaction.explanation}`)}
+            className="inline-flex items-center gap-1 rounded-full bg-primary/15 hover:bg-primary/25 border border-primary/30 px-2 py-0.5 text-[10px] font-bold text-primary transition-colors"
+            title="Đọc lại bằng giọng tiếng Việt"
+          >
+            <Mic className="h-3 w-3" /> Đọc lại
+          </button>
+          <span className={`ml-auto text-[10px] font-bold uppercase tracking-wider ${il.cls}`}>
+            {il.text}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Badge({ text, emoji }: { text: string; emoji: string }) {
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-background/40 border border-white/10 px-2 py-0.5 text-[10px] font-bold text-foreground">
+      <span>{emoji}</span> {text}
+    </span>
   );
 }
 
@@ -774,14 +1298,19 @@ const TUTORIAL_STEPS = [
     text: "Khi hai chất phản ứng, bạn sẽ thấy đổi màu, sủi bọt, kết tủa hoặc khói. Bảng bên phải giải thích hiện tượng.",
   },
   {
+    icon: Tornado,
+    title: "4 · Khuấy & kích phản ứng",
+    text: "Click phải vào ống (hoặc bấm phím S sau khi chọn) để khuấy — phản ứng nhanh hơn, tan đều hơn.",
+  },
+  {
     icon: Flame,
-    title: "4 · Đun nóng",
-    text: "Bấm nút 'Đun' dưới ống để bật đèn cồn — một số phản ứng (vd phân huỷ H₂O₂) cần nhiệt mới xảy ra.",
+    title: "5 · Đun nóng",
+    text: "Bấm nút 'Đun' dưới ống để bật đèn cồn. Phân huỷ H₂O₂ cần đun. Đốt muối kim loại còn cho ngọn lửa đổi màu (Na vàng, Cu xanh).",
   },
   {
     icon: Hand,
-    title: "5 · Xoay & phóng to",
-    text: "Kéo chuột để xoay góc nhìn quanh bàn, lăn chuột để phóng to. Bấm 'Rửa ống' để làm sạch tất cả.",
+    title: "6 · Xoay & phóng to",
+    text: "Kéo chuột để xoay góc nhìn quanh bàn, lăn chuột để phóng to. Bấm phím ? bất cứ lúc nào để xem phím tắt.",
   },
 ];
 
@@ -857,6 +1386,73 @@ function TutorialOverlay({ onClose }: { onClose: () => void }) {
               )}
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Keyboard shortcuts overlay ──────────────────────────────────────────────
+
+function ShortcutsOverlay({ onClose }: { onClose: () => void }) {
+  const items: Array<{ keys: string[]; label: string; hint?: string }> = [
+    { keys: ["Click trái"], label: "Chọn / rót vào ống nghiệm" },
+    { keys: ["Click phải"], label: "Khuấy ống đang trỏ tới" },
+    { keys: ["Kéo chuột"], label: "Xoay góc nhìn quanh bàn" },
+    { keys: ["Cuộn"], label: "Phóng to / thu nhỏ" },
+    { keys: ["S"], label: "Khuấy ống đang chọn", hint: "Cần chọn ống trước" },
+    { keys: ["H"], label: "Bật/tắt đèn cồn cho ống đang chọn" },
+    { keys: ["R"], label: "Đổ bỏ nội dung ống đang chọn" },
+    { keys: ["P"], label: "Đổi chế độ rót / pipette" },
+    { keys: ["T"], label: "Chuyển dung dịch từ ống đang chọn", hint: "Click ống đích để hoàn tất" },
+    { keys: ["Esc"], label: "Bỏ chọn / đóng overlay" },
+    { keys: ["?"], label: "Mở/đóng bảng phím tắt này" },
+  ];
+
+  return (
+    <div
+      className="absolute inset-0 z-40 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-3xl bg-card border border-white/10 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="bg-gradient-primary px-6 py-4 flex items-center gap-3">
+          <div className="h-10 w-10 rounded-2xl bg-white/20 grid place-items-center text-white shrink-0">
+            <Keyboard className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="text-[10px] uppercase tracking-widest text-white/80 font-bold">
+              Tham khảo nhanh
+            </div>
+            <div className="text-lg font-display font-bold text-white">Phím tắt & thao tác</div>
+          </div>
+        </div>
+        <div className="p-5 space-y-2.5">
+          {items.map((it, i) => (
+            <div key={i} className="flex items-center gap-3 text-sm">
+              <div className="flex items-center gap-1.5 shrink-0">
+                {it.keys.map((k, j) => (
+                  <kbd
+                    key={j}
+                    className="rounded-lg border border-white/15 bg-background/60 px-2 py-1 text-[11px] font-mono font-bold shadow-soft min-w-[34px] text-center"
+                  >
+                    {k}
+                  </kbd>
+                ))}
+              </div>
+              <div className="flex-1">
+                <div className="text-foreground">{it.label}</div>
+                {it.hint && <div className="text-[11px] text-muted-foreground">{it.hint}</div>}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="px-5 pb-5 flex justify-end">
+          <Button onClick={onClose} size="sm" className="rounded-full bg-gradient-primary">
+            Đã hiểu
+          </Button>
         </div>
       </div>
     </div>
