@@ -31,4 +31,4 @@ dist-ssr
 *.sln
 *.sw?
 
-.env
+.env\n# Agent files\n.agent/
