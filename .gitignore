@@ -32,3 +32,6 @@ dist-ssr
 *.sw?
 
 .env\n# Agent files\n.agent/
+
+# Kiro files
+.kiro/
